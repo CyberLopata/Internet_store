@@ -2,13 +2,15 @@ from django.contrib import messages
 from django.db import transaction
 from django.core.paginator import Paginator
 from django.db.models import Avg, Count, F, Prefetch, Q
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.views.decorators.http import require_POST
+from django.urls import reverse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST, require_http_methods
 
-from . import novaposhta
+from . import novaposhta, payments
 from .cart import Cart
 from .forms import CheckoutForm, ReviewForm
 from . import recent as recent_views
@@ -238,7 +240,7 @@ def checkout(request):
         messages.info(request, "Кошик порожній")
         return redirect("catalog")
     initial = _checkout_initial(request.user) if request.user.is_authenticated else None
-    form = CheckoutForm(request.POST or None, initial=initial)
+    form = CheckoutForm(request.POST or None, initial=initial, online_enabled=payments.enabled())
     if request.method == "POST" and form.is_valid():
         try:
             order = place_order(form.save(commit=False), items, request.user)
@@ -249,10 +251,50 @@ def checkout(request):
             remember_delivery(request.user, order)
         cart.clear()
         request.session["last_order"] = order.pk
+        if order.payment_method == Order.PaymentMethod.ONLINE:
+            return redirect("order_pay", pk=order.pk)
         return redirect("order_success", pk=order.pk)
     return render(request, "checkout.html", {
         "form": form, "items": items, "total": sum(i["subtotal"] for i in items), "np_enabled": novaposhta.enabled(),
     })
+
+
+def order_pay(request, pk):
+    """Автоматична форма-перехід на платіжну сторінку WayForPay (де доступний Google Pay)."""
+    if request.session.get("last_order") != pk:
+        return redirect("index")
+    order = get_object_or_404(Order, pk=pk)
+    if (order.payment_method != Order.PaymentMethod.ONLINE or not payments.enabled()
+            or order.payment_status == Order.PaymentStatus.PAID or order.status == Order.Status.CANCELED):
+        return redirect("order_success", pk=pk)
+    if order.payment_status != Order.PaymentStatus.PENDING:
+        order.payment_status = Order.PaymentStatus.PENDING
+        order.save(update_fields=["payment_status"])
+    fields = payments.build_form(
+        order,
+        return_url=request.build_absolute_uri(reverse("order_return", args=[pk])),
+        service_url=request.build_absolute_uri(reverse("wayforpay_callback")),
+    )
+    return render(request, "order_pay.html", {"order": order, "pay_url": payments.PAY_URL, "fields": fields})
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+def order_return(request, pk):
+    # WayForPay повертає покупця сюди POST-запитом; нічого не підтверджуємо, лише показуємо поточний статус.
+    return redirect("order_success", pk=pk)
+
+
+@csrf_exempt
+@require_POST
+def wayforpay_callback(request):
+    """Серверне повідомлення від WayForPay. Єдине місце, де замовлення стає «оплаченим»."""
+    data = payments.parse_callback(request)
+    if not payments.enabled() or not payments.callback_signature_ok(data):
+        return HttpResponse(status=400)
+    if not payments.apply_callback(data):
+        return HttpResponse(status=400)
+    return JsonResponse(payments.accept_response(data["orderReference"]))
 
 
 def order_success(request, pk):

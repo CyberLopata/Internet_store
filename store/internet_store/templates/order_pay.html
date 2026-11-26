@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Оплата замовлення №{{ order.pk }} — {{ SHOP.name }}{% endblock %}
+{% block content %}
+<div class="done">
+  <div class="big-emoji">💳</div>
+  <h1>Перехід до оплати</h1>
+  <p class="muted">Замовлення №{{ order.pk }} на суму {{ order.total|floatformat:"0g" }} ₴. Оплатити можна через Google Pay або карткою.</p>
+  <form id="pay-form" method="post" action="{{ pay_url }}" accept-charset="utf-8">
+    {% for name, value in fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <button class="add" type="submit">Перейти до оплати</button>
+  </form>
+  <script>document.getElementById("pay-form").submit();</script>
+</div>
+{% endblock %}

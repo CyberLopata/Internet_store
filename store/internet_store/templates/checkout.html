@@ -11,11 +11,38 @@
   <form method="post" class="form"{% if np_enabled %} id="checkout-form" data-np-cities="{% url 'np_cities' %}" data-np-warehouses="{% url 'np_warehouses' %}"{% endif %}>{% csrf_token %}
     {{ form.non_field_errors }}
     {% for f in form %}
+    {% if f.name == "payment_method" %}
+    <div class="field payment-field">
+      <fieldset class="payment-options-fieldset">
+        <legend>{{ f.label }}</legend>
+        <div class="payment-options">
+          {% for option in f %}
+          <label class="payment-option" for="{{ option.id_for_label }}">
+            {{ option.tag }}
+            <span class="payment-option-icon" aria-hidden="true">
+              {% if option.choice_label == "Оплата при отриманні" %}₴{% else %}↗{% endif %}
+            </span>
+            <span class="payment-option-copy">
+              <strong>{{ option.choice_label }}</strong>
+              {% if option.choice_label == "Оплата при отриманні" %}
+              <small>Оплатите замовлення кур'єру або в відділенні</small>
+              {% else %}
+              <small>Швидка оплата карткою або через Google Pay</small>
+              {% endif %}
+            </span>
+          </label>
+          {% endfor %}
+        </div>
+        {% for e in f.errors %}<div class="err">{{ e }}</div>{% endfor %}
+      </fieldset>
+    </div>
+    {% else %}
     <div class="field">
       <label for="{{ f.id_for_label }}">{{ f.label }}</label>
       {{ f }}
       {% for e in f.errors %}<div class="err">{{ e }}</div>{% endfor %}
     </div>
+    {% endif %}
     {% endfor %}
     <button class="add" type="submit">Підтвердити замовлення</button>
   </form>

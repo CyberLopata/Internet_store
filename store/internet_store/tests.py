@@ -1,5 +1,7 @@
+import json
+
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from .models import Order, Product, ProductImage, ProductVariant, Review, ReviewPhoto
@@ -1052,3 +1054,160 @@ class ReviewPhotoTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(review.photos.get().is_approved)
         self.assertEqual(self.client.get(f"/admin/internet_store/review/{review.pk}/change/").status_code, 200)
+
+
+WFP = dict(WAYFORPAY_MERCHANT_ACCOUNT="test_merch", WAYFORPAY_SECRET_KEY="secret", WAYFORPAY_DOMAIN="shop.example",
+           WAYFORPAY_PAYMENT_SYSTEMS="")
+
+
+class OnlinePaymentTests(TestCase):
+    def setUp(self):
+        call_command("seed_shop", verbosity=0)
+        self.p = Product.objects.filter(variants__isnull=True).first()
+
+    def _checkout(self, method="online"):
+        self.client.post(reverse("cart_add", args=[self.p.pk]), {"quantity": 1})
+        data = {"name": "Іван", "phone": "+380501112233", "city": "Київ", "address": "НП №1"}
+        if method:
+            data["payment_method"] = method
+        return self.client.post(reverse("checkout"), data)
+
+    def _callback(self, order, status="Approved", amount=None, signature=None, ref=None):
+        from . import payments
+        data = {"merchantAccount": "test_merch", "orderReference": ref or f"{order.pk}-1700000000",
+                "amount": amount or f"{order.total:.2f}", "currency": "UAH", "authCode": "123456",
+                "cardPan": "41****1111", "transactionStatus": status, "reasonCode": "1100"}
+        keys = ("merchantAccount", "orderReference", "amount", "currency", "authCode", "cardPan",
+                "transactionStatus", "reasonCode")
+        data["merchantSignature"] = signature or payments.sign([data[k] for k in keys])
+        return self.client.post(reverse("wayforpay_callback"), json.dumps(data), content_type="application/json")
+
+    @override_settings(WAYFORPAY_MERCHANT_ACCOUNT="", WAYFORPAY_SECRET_KEY="", WAYFORPAY_DOMAIN="")
+    def test_disabled_without_keys_hides_payment_choice(self):
+        self.client.post(reverse("cart_add", args=[self.p.pk]), {"quantity": 1})
+        r = self.client.get(reverse("checkout"))
+        self.assertNotContains(r, "payment_method")
+        self._checkout(method="online")  # приховане поле ігнорується
+        self.assertEqual(Order.objects.get().payment_method, Order.PaymentMethod.COD)
+
+    @override_settings(**WFP)
+    def test_checkout_offers_online_and_redirects_to_pay(self):
+        self.client.post(reverse("cart_add", args=[self.p.pk]), {"quantity": 1})
+        self.assertContains(self.client.get(reverse("checkout")), "payment_method")
+        r = self._checkout("online")
+        order = Order.objects.get()
+        self.assertRedirects(r, reverse("order_pay", args=[order.pk]))
+
+    @override_settings(**WFP)
+    def test_cod_still_works_when_online_enabled(self):
+        r = self._checkout("cod")
+        order = Order.objects.get()
+        self.assertRedirects(r, reverse("order_success", args=[order.pk]))
+        self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
+
+    @override_settings(**WFP)
+    def test_pay_page_has_signed_form(self):
+        from . import payments
+        self._checkout("online")
+        order = Order.objects.get()
+        r = self.client.get(reverse("order_pay", args=[order.pk]))
+        self.assertContains(r, payments.PAY_URL)
+        self.assertContains(r, 'name="merchantSignature"')
+        self.assertContains(r, f'value="{order.total:.2f}"')
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PENDING)
+
+    @override_settings(**WFP)
+    def test_pay_page_only_for_own_session(self):
+        self._checkout("online")
+        order = Order.objects.get()
+        from django.test import Client
+        self.assertRedirects(Client().get(reverse("order_pay", args=[order.pk])), reverse("index"))
+
+    @override_settings(**WFP)
+    def test_signature_matches_wayforpay_scheme(self):
+        import hashlib, hmac
+        from . import payments
+        self._checkout("online")
+        order = Order.objects.get()
+        fields = dict((k, v) for k, v in payments.build_form(order, "r", "s") if not k.endswith("[]"))
+        item = order.items.get()
+        msg = ";".join(["test_merch", "shop.example", fields["orderReference"], str(fields["orderDate"]),
+                        f"{order.total:.2f}", "UAH", item.full_name, str(item.quantity), f"{item.price:.2f}"])
+        self.assertEqual(fields["merchantSignature"], hmac.new(b"secret", msg.encode(), hashlib.md5).hexdigest())
+
+    @override_settings(**WFP)
+    def test_valid_callback_marks_paid_and_is_idempotent(self):
+        self._checkout("online")
+        order = Order.objects.get()
+        for _ in range(2):
+            r = self._callback(order)
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["status"], "accept")
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+        self.assertIsNotNone(order.paid_at)
+
+    @override_settings(**WFP)
+    def test_bad_signature_rejected(self):
+        self._checkout("online")
+        order = Order.objects.get()
+        self.assertEqual(self._callback(order, signature="0" * 32).status_code, 400)
+        order.refresh_from_db()
+        self.assertNotEqual(order.payment_status, Order.PaymentStatus.PAID)
+
+    @override_settings(**WFP)
+    def test_wrong_amount_rejected(self):
+        self._checkout("online")
+        order = Order.objects.get()
+        self.assertEqual(self._callback(order, amount="1.00").status_code, 400)
+        order.refresh_from_db()
+        self.assertNotEqual(order.payment_status, Order.PaymentStatus.PAID)
+
+    @override_settings(**WFP)
+    def test_declined_marks_failed_but_paid_is_never_downgraded(self):
+        self._checkout("online")
+        order = Order.objects.get()
+        self._callback(order, status="Declined")
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
+        self._callback(order)
+        self._callback(order, status="Declined")
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+
+    @override_settings(**WFP)
+    def test_callback_for_cod_order_rejected(self):
+        self._checkout("cod")
+        order = Order.objects.get()
+        self.assertEqual(self._callback(order).status_code, 400)
+
+    @override_settings(**WFP)
+    def test_return_url_does_not_mark_paid(self):
+        self._checkout("online")
+        order = Order.objects.get()
+        r = self.client.post(reverse("order_return", args=[order.pk]))  # без CSRF-токена: WayForPay шле POST
+        self.assertRedirects(r, reverse("order_success", args=[order.pk]))
+        order.refresh_from_db()
+        self.assertNotEqual(order.payment_status, Order.PaymentStatus.PAID)
+
+    @override_settings(**WFP)
+    def test_cancel_unpaid_returns_stock_and_keeps_paid(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        v = ProductVariant.objects.create(product=self.p, size="40", color_name="Чорний", color_hex="#111111", stock=3)
+        before = v.stock
+        self.client.post(reverse("cart_add", args=[self.p.pk]), {"quantity": 1, "variant": v.pk})
+        self.client.post(reverse("checkout"), {"name": "І", "phone": "+380501112233", "city": "К",
+                                               "address": "А", "payment_method": "online"})
+        unpaid = Order.objects.get()
+        v.refresh_from_db()
+        self.assertEqual(v.stock, before - 1)
+        paid = Order.objects.create(name="П", phone="1", city="К", address="А", total=10,
+                                    payment_method="online", payment_status="paid")
+        Order.objects.filter(pk__in=[unpaid.pk, paid.pk]).update(created=timezone.now() - timedelta(hours=2))
+        call_command("cancel_unpaid_orders", minutes=30, verbosity=0)
+        unpaid.refresh_from_db(); paid.refresh_from_db(); v.refresh_from_db()
+        self.assertEqual(unpaid.status, Order.Status.CANCELED)
+        self.assertEqual(paid.status, Order.Status.NEW)
+        self.assertEqual(v.stock, before)

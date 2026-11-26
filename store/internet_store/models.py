@@ -297,6 +297,22 @@ class Order(models.Model):
     total = models.DecimalField("Сума", max_digits=12, decimal_places=2, default=Decimal("0"))
     created = models.DateTimeField("Створено", auto_now_add=True)
 
+    class PaymentMethod(models.TextChoices):
+        COD = "cod", "Оплата при отриманні"
+        ONLINE = "online", "Онлайн (Google Pay / картка)"
+
+    class PaymentStatus(models.TextChoices):
+        UNPAID = "unpaid", "Не оплачено"
+        PENDING = "pending", "Очікує оплати"
+        PAID = "paid", "Оплачено"
+        FAILED = "failed", "Помилка оплати"
+
+    payment_method = models.CharField(
+        "Спосіб оплати", max_length=8, choices=PaymentMethod.choices, default=PaymentMethod.COD)
+    payment_status = models.CharField(
+        "Статус оплати", max_length=8, choices=PaymentStatus.choices, default=PaymentStatus.UNPAID)
+    paid_at = models.DateTimeField("Оплачено", null=True, blank=True)
+
     class Meta:
         ordering = ["-created"]
         verbose_name = "Замовлення"

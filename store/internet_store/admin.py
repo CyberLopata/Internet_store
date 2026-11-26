@@ -159,8 +159,10 @@ class OrderItemInline(admin.TabularInline):
 
 @admin.register(Order)
 class OrderAdmin(admin.ModelAdmin):
-    list_display = ("id", "name", "phone", "city", "address", "user", "total", "status", "created")
-    list_filter = ("status", "created")
+    list_display = ("id", "name", "phone", "city", "address", "user", "total", "status", "payment_method",
+                    "payment_status", "created")
+    list_filter = ("status", "payment_method", "payment_status", "created")
+    readonly_fields = ("paid_at",)
     list_editable = ("status",)
     search_fields = ("name", "phone", "email", "user__email")
     raw_id_fields = ("user",)

@@ -6,8 +6,9 @@ from .models import MAX_REVIEW_PHOTOS, Order, Review, validate_image_size
 class CheckoutForm(forms.ModelForm):
     class Meta:
         model = Order
-        fields = ["name", "phone", "email", "city", "address", "comment"]
+        fields = ["name", "phone", "email", "city", "address", "comment", "payment_method"]
         widgets = {
+            "payment_method": forms.RadioSelect,
             "name": forms.TextInput(attrs={"placeholder": "Ім'я та прізвище", "autocomplete": "name"}),
             "phone": forms.TextInput(attrs={"placeholder": "+380...", "autocomplete": "tel", "inputmode": "tel"}),
             "email": forms.EmailInput(attrs={"placeholder": "Email (необов'язково)", "autocomplete": "email"}),
@@ -15,6 +16,15 @@ class CheckoutForm(forms.ModelForm):
             "address": forms.TextInput(attrs={"placeholder": "Відділення Нової пошти або адреса"}),
             "comment": forms.Textarea(attrs={"placeholder": "Коментар до замовлення", "rows": 3}),
         }
+
+    def __init__(self, *args, online_enabled=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        if online_enabled:
+            self.fields["payment_method"].choices = Order.PaymentMethod.choices
+            self.fields["payment_method"].initial = Order.PaymentMethod.ONLINE
+        else:
+            # без налаштованого провайдера онлайн-оплати немає: поле прибираємо, діє значення за замовчуванням
+            del self.fields["payment_method"]
 
 
 class MultipleFileInput(forms.ClearableFileInput):
