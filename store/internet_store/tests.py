@@ -1287,3 +1287,79 @@ class PaymentAdminTests(TestCase):
         self.assertEqual(self.client.get(reverse("admin:internet_store_payment_delete", args=[pay.pk])).status_code, 403)
         r = self.client.get(reverse("admin:internet_store_order_change", args=[self.order.pk]))
         self.assertContains(r, "777")
+
+
+class OrderCancelTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        call_command("seed_shop", verbosity=0)
+        self.product = Product.objects.filter(variants__isnull=True).first()
+        self.variant = ProductVariant.objects.create(
+            product=self.product, size="40", color_name="Чорний", color_hex="#111111", stock=5)
+        self.User = get_user_model()
+
+    def _order(self, **kw):
+        return Order.objects.create(name="І", phone="1", city="К", address="А", total=100, **kw)
+
+    def _place_guest_order(self):
+        self.client.post(reverse("cart_add", args=[self.product.pk]), {"quantity": 2, "variant": self.variant.pk})
+        self.client.post(reverse("checkout"), {"name": "І", "phone": "+380501112233", "city": "К", "address": "А"})
+        return Order.objects.latest("id")
+
+    def test_guest_cancels_own_order_and_stock_returns(self):
+        order = self._place_guest_order()
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.stock, 3)
+        r = self.client.post(reverse("order_cancel", args=[order.pk]))
+        self.assertRedirects(r, reverse("order_success", args=[order.pk]))
+        order.refresh_from_db(); self.variant.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.CANCELED)
+        self.assertEqual(self.variant.stock, 5)
+
+    def test_double_cancel_does_not_return_stock_twice(self):
+        order = self._place_guest_order()
+        self.client.post(reverse("order_cancel", args=[order.pk]))
+        self.client.post(reverse("order_cancel", args=[order.pk]))
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.stock, 5)
+
+    def test_cannot_cancel_someone_elses_order(self):
+        order = self._order()
+        self.assertEqual(self.client.post(reverse("order_cancel", args=[order.pk])).status_code, 404)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.NEW)
+
+    def test_user_cancels_from_account_but_not_other_users_order(self):
+        me = self.User.objects.create_user("me", "me@example.com", "pass12345")
+        other = self.User.objects.create_user("ot", "ot@example.com", "pass12345")
+        mine, theirs = self._order(user=me), self._order(user=other)
+        self.client.force_login(me)
+        self.assertRedirects(self.client.post(reverse("order_cancel", args=[mine.pk])),
+                             reverse("account_order", args=[mine.pk]))
+        self.assertEqual(self.client.post(reverse("order_cancel", args=[theirs.pk])).status_code, 404)
+        mine.refresh_from_db(); theirs.refresh_from_db()
+        self.assertEqual(mine.status, Order.Status.CANCELED)
+        self.assertEqual(theirs.status, Order.Status.NEW)
+
+    def test_paid_and_in_progress_orders_cannot_be_cancelled_by_customer(self):
+        me = self.User.objects.create_user("me", "me@example.com", "pass12345")
+        self.client.force_login(me)
+        paid = self._order(user=me, payment_method="online", payment_status="paid")
+        shipped = self._order(user=me, status=Order.Status.SHIPPED)
+        for o in (paid, shipped):
+            self.client.post(reverse("order_cancel", args=[o.pk]))
+            o.refresh_from_db()
+            self.assertNotEqual(o.status, Order.Status.CANCELED)
+
+    def test_get_not_allowed(self):
+        order = self._place_guest_order()
+        self.assertEqual(self.client.get(reverse("order_cancel", args=[order.pk])).status_code, 405)
+
+    def test_cancel_button_visibility(self):
+        order = self._place_guest_order()
+        url = reverse("order_success", args=[order.pk])
+        self.assertContains(self.client.get(url), "Скасувати замовлення")
+        self.client.post(reverse("order_cancel", args=[order.pk]))
+        page = self.client.get(url)
+        self.assertContains(page, "скасовано")
+        self.assertNotContains(page, 'class="order-cancel"')

@@ -6,10 +6,10 @@
   <div class="big-emoji">✅</div>
   <h1>Дякуємо! Замовлення №{{ order.pk }} оплачено</h1>
   <p class="muted">Ми зв'яжемось з вами за номером {{ order.phone }} для підтвердження.</p>
-  {% elif order.payment_method == 'online' and order.status == 'canceled' %}
+  {% elif order.status == 'canceled' %}
   <div class="big-emoji">⚠️</div>
   <h1>Замовлення №{{ order.pk }} скасовано</h1>
-  <p class="muted">Оплата не надійшла вчасно. Оформіть замовлення ще раз.</p>
+  <p class="muted">Ви можете оформити нове замовлення в будь-який момент.</p>
   {% elif order.payment_method == 'online' %}
   <div class="big-emoji">⏳</div>
   <h1>Замовлення №{{ order.pk }} очікує оплати</h1>
@@ -24,6 +24,7 @@
     {% for i in order.items.all %}<div class="srow"><span>{{ i.full_name }} × {{ i.quantity }}</span><span>{{ i.subtotal|floatformat:"0g" }} ₴</span></div>{% endfor %}
     <div class="total"><span>Разом</span><span>{{ order.total|floatformat:"0g" }} ₴</span></div>
   </div>
+  {% include "partials/_order_cancel.html" %}
   {% if user.is_authenticated and order.user_id == user.pk %}<a class="cta-outline" href="{% url 'account_order' order.pk %}">Переглянути в кабінеті</a> {% endif %}
   <a class="cta-outline" href="{% url 'index' %}">На головну</a>
 </div>

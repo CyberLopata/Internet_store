@@ -415,3 +415,5 @@ a.rate:hover{color:var(--primary)}
 .rv-previews img{width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--border)}
 .rv-form input[type=file]{width:100%;font-size:14px}
 .rv-form .err[hidden]{display:none}
+
+.order-cancel{margin:14px 0}

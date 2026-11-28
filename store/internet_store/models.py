@@ -321,6 +321,11 @@ class Order(models.Model):
     def __str__(self):
         return f"Замовлення №{self.pk} — {self.name}"
 
+    @property
+    def customer_can_cancel(self):
+        """Покупець може сам скасувати лише нове й неоплачене замовлення (оплачене потребує повернення коштів)."""
+        return self.status == self.Status.NEW and self.payment_status != self.PaymentStatus.PAID
+
     def save(self, *args, **kwargs):
         prev = Order.objects.filter(pk=self.pk).values_list("status", flat=True).first() if self.pk else None
         super().save(*args, **kwargs)

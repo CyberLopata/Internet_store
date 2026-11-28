@@ -1,0 +1,7 @@
+{% if order.customer_can_cancel %}
+<form method="post" action="{% url 'order_cancel' order.pk %}" class="order-cancel" onsubmit="return confirm('Скасувати замовлення №{{ order.pk }}?')">{% csrf_token %}
+  <button type="submit" class="cta-outline">Скасувати замовлення</button>
+</form>
+{% elif order.status == 'new' and order.payment_status == 'paid' %}
+<p class="muted">Щоб скасувати оплачене замовлення, зв'яжіться з нами: {{ SHOP.phone }}. Ми повернемо кошти.</p>
+{% endif %}

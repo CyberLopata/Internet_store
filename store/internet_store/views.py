@@ -2,7 +2,7 @@ from django.contrib import messages
 from django.db import transaction
 from django.core.paginator import Paginator
 from django.db.models import Avg, Count, F, Prefetch, Q
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -293,6 +293,31 @@ def liqpay_callback(request):
     if payload is None or not payments.apply_callback(payload):
         return HttpResponse(status=400)
     return HttpResponse("OK")
+
+
+@require_POST
+def order_cancel(request, pk):
+    """Покупець скасовує власне замовлення: товар повертається на склад (див. Order.save)."""
+    order = get_object_or_404(Order, pk=pk)
+    is_owner = request.user.is_authenticated and order.user_id == request.user.pk
+    if not is_owner and request.session.get("last_order") != pk:
+        raise Http404
+    with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=pk)  # блокування: подвійний клік не поверне товар двічі
+        if order.status == Order.Status.CANCELED:
+            messages.info(request, f"Замовлення №{pk} уже скасовано.")
+        elif order.customer_can_cancel:
+            order.status = Order.Status.CANCELED
+            order.save()
+            messages.success(request, f"Замовлення №{pk} скасовано.")
+        elif order.payment_status == Order.PaymentStatus.PAID:
+            messages.error(request, "Оплачене замовлення скасовується через підтримку: зв'яжіться з нами, "
+                                    "і ми повернемо кошти.")
+        else:
+            messages.error(request, "Це замовлення вже в роботі, тому скасувати його онлайн не можна. Зв'яжіться з нами.")
+    if is_owner:
+        return redirect("account_order", pk=pk)
+    return redirect("order_success", pk=pk)
 
 
 def order_success(request, pk):

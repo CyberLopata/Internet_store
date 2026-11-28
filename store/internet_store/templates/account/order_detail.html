@@ -16,6 +16,7 @@
     <h3>Доставка</h3>
     <p>{{ order.name }}, {{ order.phone }}<br>{{ order.city }}, {{ order.address }}</p>
     {% if order.comment %}<h3>Коментар</h3><p>{{ order.comment|linebreaksbr }}</p>{% endif %}
+    {% include "partials/_order_cancel.html" %}
     <p><a class="back" href="{% url 'account_orders' %}">← До всіх замовлень</a></p>
   </section>
 </div>
