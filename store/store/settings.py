@@ -172,12 +172,12 @@ DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'SHOP <noreply@shop.ex
 # Безкоштовний ключ: new.novaposhta.ua -> Налаштування -> Безпека -> Створити ключ. Без ключа поля лишаються звичайними.
 NOVA_POSHTA_API_KEY = os.environ.get('NOVA_POSHTA_API_KEY', '')
 
-# Онлайн-оплата через WayForPay (Google Pay з'являється на платіжній сторінці автоматично).
-# Без цих трьох значень онлайн-оплата вимкнена, а чекаут показує лише «при отриманні».
-WAYFORPAY_MERCHANT_ACCOUNT = os.environ.get('WAYFORPAY_MERCHANT_ACCOUNT', '')
-WAYFORPAY_SECRET_KEY = os.environ.get('WAYFORPAY_SECRET_KEY', '')
-WAYFORPAY_DOMAIN = os.environ.get('WAYFORPAY_DOMAIN', '')  # домен сайту, вказаний у кабінеті WayForPay
-WAYFORPAY_PAYMENT_SYSTEMS = os.environ.get('WAYFORPAY_PAYMENT_SYSTEMS', '')  # напр. "googlePay;card"; порожньо = усі
+# Онлайн-оплата через LiqPay (на платіжній сторінці доступні картки та Google Pay, якщо вони активні в кабінеті).
+# Без ключів онлайн-оплата вимкнена, а чекаут показує лише «при отриманні».
+LIQPAY_PUBLIC_KEY = os.environ.get('LIQPAY_PUBLIC_KEY', '')
+LIQPAY_PRIVATE_KEY = os.environ.get('LIQPAY_PRIVATE_KEY', '')
+LIQPAY_SANDBOX = os.environ.get('LIQPAY_SANDBOX', '').lower() in ('1', 'true', 'yes')  # тестовий режим
+LIQPAY_PAYTYPES = os.environ.get('LIQPAY_PAYTYPES', '')  # напр. "card,gpay"; порожньо = усі способи з кабінету
 UNPAID_ORDER_TIMEOUT_MINUTES = int(os.environ.get('UNPAID_ORDER_TIMEOUT_MINUTES', '30'))
 
 # ---- REST API (Django REST Framework), адреси /api/ ----

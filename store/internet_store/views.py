@@ -260,7 +260,7 @@ def checkout(request):
 
 
 def order_pay(request, pk):
-    """Автоматична форма-перехід на платіжну сторінку WayForPay (де доступний Google Pay)."""
+    """Автоматична форма-перехід на платіжну сторінку LiqPay (де доступний Google Pay)."""
     if request.session.get("last_order") != pk:
         return redirect("index")
     order = get_object_or_404(Order, pk=pk)
@@ -273,7 +273,7 @@ def order_pay(request, pk):
     fields = payments.build_form(
         order,
         return_url=request.build_absolute_uri(reverse("order_return", args=[pk])),
-        service_url=request.build_absolute_uri(reverse("wayforpay_callback")),
+        service_url=request.build_absolute_uri(reverse("liqpay_callback")),
     )
     return render(request, "order_pay.html", {"order": order, "pay_url": payments.PAY_URL, "fields": fields})
 
@@ -281,20 +281,18 @@ def order_pay(request, pk):
 @csrf_exempt
 @require_http_methods(["GET", "POST"])
 def order_return(request, pk):
-    # WayForPay повертає покупця сюди POST-запитом; нічого не підтверджуємо, лише показуємо поточний статус.
+    # LiqPay повертає покупця сюди (GET або POST); нічого не підтверджуємо, лише показуємо поточний статус.
     return redirect("order_success", pk=pk)
 
 
 @csrf_exempt
 @require_POST
-def wayforpay_callback(request):
-    """Серверне повідомлення від WayForPay. Єдине місце, де замовлення стає «оплаченим»."""
-    data = payments.parse_callback(request)
-    if not payments.enabled() or not payments.callback_signature_ok(data):
+def liqpay_callback(request):
+    """Серверне повідомлення від LiqPay. Єдине місце, де замовлення стає «оплаченим»."""
+    payload = payments.verify_callback(request) if payments.enabled() else None
+    if payload is None or not payments.apply_callback(payload):
         return HttpResponse(status=400)
-    if not payments.apply_callback(data):
-        return HttpResponse(status=400)
-    return JsonResponse(payments.accept_response(data["orderReference"]))
+    return HttpResponse("OK")
 
 
 def order_success(request, pk):

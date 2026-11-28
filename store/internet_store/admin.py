@@ -6,7 +6,7 @@ from django.db.models import Max
 from django.utils.html import format_html
 
 from .variants import MAX_COMBINATIONS, combinations, create_variants, parse_list
-from .models import Category, ChatMessage, Favorite, ChatThread, Order, OrderItem, Product, ProductImage, ProductVariant, Profile, Review, ReviewPhoto, validate_image_size
+from .models import Category, ChatMessage, Favorite, ChatThread, Order, OrderItem, Payment, Product, ProductImage, ProductVariant, Profile, Review, ReviewPhoto, validate_image_size
 
 User = get_user_model()
 
@@ -157,6 +157,35 @@ class OrderItemInline(admin.TabularInline):
     can_delete = False
 
 
+class PaymentInline(admin.TabularInline):
+    model = Payment
+    extra = 0
+    can_delete = False
+    fields = ("created", "status", "amount", "currency", "external_id", "reference")
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Payment)
+class PaymentAdmin(admin.ModelAdmin):
+    list_display = ("id", "order", "provider", "status", "amount", "currency", "external_id", "created")
+    list_filter = ("provider", "status", "currency", "created")
+    search_fields = ("reference", "external_id", "order__id", "order__name", "order__phone")
+    list_select_related = ("order",)
+    date_hierarchy = "created"
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]  # журнал лише для читання
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Order)
 class OrderAdmin(admin.ModelAdmin):
     list_display = ("id", "name", "phone", "city", "address", "user", "total", "status", "payment_method",
@@ -166,7 +195,7 @@ class OrderAdmin(admin.ModelAdmin):
     list_editable = ("status",)
     search_fields = ("name", "phone", "email", "user__email")
     raw_id_fields = ("user",)
-    inlines = [OrderItemInline]
+    inlines = [OrderItemInline, PaymentInline]
 
 
 class ReviewPhotoInline(admin.TabularInline):

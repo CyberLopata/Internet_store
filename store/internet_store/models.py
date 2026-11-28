@@ -330,6 +330,27 @@ class Order(models.Model):
                 ProductVariant.objects.filter(pk=item.variant_id).update(stock=models.F("stock") + item.quantity)
 
 
+class Payment(models.Model):
+    """Журнал повідомлень платіжної системи: кожен підтверджений підписом callback — окремий запис."""
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="payments", verbose_name="Замовлення")
+    provider = models.CharField("Провайдер", max_length=16, default="liqpay")
+    reference = models.CharField("order_id у платіжній системі", max_length=64)
+    external_id = models.CharField("ID платежу", max_length=64, blank=True)
+    status = models.CharField("Статус", max_length=32)
+    amount = models.DecimalField("Сума", max_digits=12, decimal_places=2, null=True, blank=True)
+    currency = models.CharField("Валюта", max_length=3, blank=True)
+    payload = models.JSONField("Відповідь провайдера", default=dict, blank=True)
+    created = models.DateTimeField("Отримано", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created", "-id"]
+        verbose_name = "Платіж"
+        verbose_name_plural = "Платежі"
+
+    def __str__(self):
+        return f"Платіж {self.external_id or self.reference} ({self.status})"
+
+
 class OrderItem(models.Model):
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="items")
     product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True)

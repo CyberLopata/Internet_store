@@ -24,7 +24,7 @@ urlpatterns = [
     path("order/<int:pk>/success/", views.order_success, name="order_success"),
     path("order/<int:pk>/pay/", views.order_pay, name="order_pay"),
     path("order/<int:pk>/return/", views.order_return, name="order_return"),
-    path("payments/wayforpay/callback/", views.wayforpay_callback, name="wayforpay_callback"),
+    path("payments/liqpay/callback/", views.liqpay_callback, name="liqpay_callback"),
 
     path("account/", acc.account, name="account"),
     path("account/register/", acc.register, name="register"),

@@ -1056,8 +1056,7 @@ class ReviewPhotoTests(TestCase):
         self.assertEqual(self.client.get(f"/admin/internet_store/review/{review.pk}/change/").status_code, 200)
 
 
-WFP = dict(WAYFORPAY_MERCHANT_ACCOUNT="test_merch", WAYFORPAY_SECRET_KEY="secret", WAYFORPAY_DOMAIN="shop.example",
-           WAYFORPAY_PAYMENT_SYSTEMS="")
+LQ = dict(LIQPAY_PUBLIC_KEY="pub", LIQPAY_PRIVATE_KEY="priv", LIQPAY_SANDBOX=False, LIQPAY_PAYTYPES="")
 
 
 class OnlinePaymentTests(TestCase):
@@ -1072,17 +1071,14 @@ class OnlinePaymentTests(TestCase):
             data["payment_method"] = method
         return self.client.post(reverse("checkout"), data)
 
-    def _callback(self, order, status="Approved", amount=None, signature=None, ref=None):
+    def _callback(self, order, status="success", amount=None, currency="UAH", signature=None, order_id=None):
         from . import payments
-        data = {"merchantAccount": "test_merch", "orderReference": ref or f"{order.pk}-1700000000",
-                "amount": amount or f"{order.total:.2f}", "currency": "UAH", "authCode": "123456",
-                "cardPan": "41****1111", "transactionStatus": status, "reasonCode": "1100"}
-        keys = ("merchantAccount", "orderReference", "amount", "currency", "authCode", "cardPan",
-                "transactionStatus", "reasonCode")
-        data["merchantSignature"] = signature or payments.sign([data[k] for k in keys])
-        return self.client.post(reverse("wayforpay_callback"), json.dumps(data), content_type="application/json")
+        payload = {"order_id": order_id or f"{order.pk}-1700000000", "status": status, "currency": currency,
+                   "amount": float(amount if amount is not None else order.total), "payment_id": 1}
+        data = payments.encode(payload)
+        return self.client.post(reverse("liqpay_callback"), {"data": data, "signature": signature or payments.sign(data)})
 
-    @override_settings(WAYFORPAY_MERCHANT_ACCOUNT="", WAYFORPAY_SECRET_KEY="", WAYFORPAY_DOMAIN="")
+    @override_settings(LIQPAY_PUBLIC_KEY="", LIQPAY_PRIVATE_KEY="")
     def test_disabled_without_keys_hides_payment_choice(self):
         self.client.post(reverse("cart_add", args=[self.p.pk]), {"quantity": 1})
         r = self.client.get(reverse("checkout"))
@@ -1090,7 +1086,7 @@ class OnlinePaymentTests(TestCase):
         self._checkout(method="online")  # приховане поле ігнорується
         self.assertEqual(Order.objects.get().payment_method, Order.PaymentMethod.COD)
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
     def test_checkout_offers_online_and_redirects_to_pay(self):
         self.client.post(reverse("cart_add", args=[self.p.pk]), {"quantity": 1})
         self.assertContains(self.client.get(reverse("checkout")), "payment_method")
@@ -1098,100 +1094,131 @@ class OnlinePaymentTests(TestCase):
         order = Order.objects.get()
         self.assertRedirects(r, reverse("order_pay", args=[order.pk]))
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
     def test_cod_still_works_when_online_enabled(self):
         r = self._checkout("cod")
         order = Order.objects.get()
         self.assertRedirects(r, reverse("order_success", args=[order.pk]))
         self.assertEqual(order.payment_status, Order.PaymentStatus.UNPAID)
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
     def test_pay_page_has_signed_form(self):
         from . import payments
         self._checkout("online")
         order = Order.objects.get()
         r = self.client.get(reverse("order_pay", args=[order.pk]))
         self.assertContains(r, payments.PAY_URL)
-        self.assertContains(r, 'name="merchantSignature"')
-        self.assertContains(r, f'value="{order.total:.2f}"')
+        self.assertContains(r, 'name="data"')
+        self.assertContains(r, 'name="signature"')
         order.refresh_from_db()
         self.assertEqual(order.payment_status, Order.PaymentStatus.PENDING)
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
     def test_pay_page_only_for_own_session(self):
         self._checkout("online")
         order = Order.objects.get()
         from django.test import Client
         self.assertRedirects(Client().get(reverse("order_pay", args=[order.pk])), reverse("index"))
 
-    @override_settings(**WFP)
-    def test_signature_matches_wayforpay_scheme(self):
-        import hashlib, hmac
+    @override_settings(**{**LQ, "LIQPAY_SANDBOX": True, "LIQPAY_PAYTYPES": "card,gpay"})
+    def test_form_data_and_signature_match_liqpay_scheme(self):
+        import base64, hashlib, json
         from . import payments
         self._checkout("online")
         order = Order.objects.get()
-        fields = dict((k, v) for k, v in payments.build_form(order, "r", "s") if not k.endswith("[]"))
-        item = order.items.get()
-        msg = ";".join(["test_merch", "shop.example", fields["orderReference"], str(fields["orderDate"]),
-                        f"{order.total:.2f}", "UAH", item.full_name, str(item.quantity), f"{item.price:.2f}"])
-        self.assertEqual(fields["merchantSignature"], hmac.new(b"secret", msg.encode(), hashlib.md5).hexdigest())
+        fields = dict(payments.build_form(order, "https://x/r", "https://x/s"))
+        self.assertEqual(
+            fields["signature"], base64.b64encode(hashlib.sha1(("priv" + fields["data"] + "priv").encode()).digest()).decode())
+        params = json.loads(base64.b64decode(fields["data"]))
+        self.assertEqual(params["public_key"], "pub")
+        self.assertEqual(params["action"], "pay")
+        self.assertEqual(params["currency"], "UAH")
+        self.assertEqual(params["amount"], float(order.total))
+        self.assertEqual(params["sandbox"], 1)
+        self.assertEqual(params["paytypes"], "card,gpay")
+        self.assertTrue(params["order_id"].startswith(f"{order.pk}-"))
+        self.assertEqual(params["server_url"], "https://x/s")
+        self.assertNotIn("priv", fields["data"])
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
     def test_valid_callback_marks_paid_and_is_idempotent(self):
         self._checkout("online")
         order = Order.objects.get()
         for _ in range(2):
-            r = self._callback(order)
-            self.assertEqual(r.status_code, 200)
-            self.assertEqual(r.json()["status"], "accept")
+            self.assertEqual(self._callback(order).status_code, 200)
         order.refresh_from_db()
         self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
         self.assertIsNotNone(order.paid_at)
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
     def test_bad_signature_rejected(self):
         self._checkout("online")
         order = Order.objects.get()
-        self.assertEqual(self._callback(order, signature="0" * 32).status_code, 400)
+        self.assertEqual(self._callback(order, signature="AAAA").status_code, 400)
         order.refresh_from_db()
         self.assertNotEqual(order.payment_status, Order.PaymentStatus.PAID)
 
-    @override_settings(**WFP)
-    def test_wrong_amount_rejected(self):
+    @override_settings(**LQ)
+    def test_wrong_amount_or_currency_rejected(self):
         self._checkout("online")
         order = Order.objects.get()
-        self.assertEqual(self._callback(order, amount="1.00").status_code, 400)
+        self.assertEqual(self._callback(order, amount=1).status_code, 400)
+        self.assertEqual(self._callback(order, currency="USD").status_code, 400)
         order.refresh_from_db()
         self.assertNotEqual(order.payment_status, Order.PaymentStatus.PAID)
 
-    @override_settings(**WFP)
-    def test_declined_marks_failed_but_paid_is_never_downgraded(self):
+    @override_settings(**LQ)
+    def test_sandbox_status_counts_only_in_sandbox_mode(self):
         self._checkout("online")
         order = Order.objects.get()
-        self._callback(order, status="Declined")
+        self._callback(order, status="sandbox")
         order.refresh_from_db()
-        self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
-        self._callback(order)
-        self._callback(order, status="Declined")
+        self.assertNotEqual(order.payment_status, Order.PaymentStatus.PAID)
+        with override_settings(LIQPAY_SANDBOX=True):
+            self._callback(order, status="sandbox")
         order.refresh_from_db()
         self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
+    def test_failure_marks_failed_but_paid_is_never_downgraded(self):
+        self._checkout("online")
+        order = Order.objects.get()
+        self._callback(order, status="failure")
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.FAILED)
+        self._callback(order, status="success")
+        self._callback(order, status="failure")
+        order.refresh_from_db()
+        self.assertEqual(order.payment_status, Order.PaymentStatus.PAID)
+
+    @override_settings(**LQ)
+    def test_intermediate_status_changes_nothing(self):
+        self._checkout("online")
+        order = Order.objects.get()
+        self.assertEqual(self._callback(order, status="processing").status_code, 200)
+        order.refresh_from_db()
+        self.assertNotEqual(order.payment_status, Order.PaymentStatus.PAID)
+
+    @override_settings(**LQ)
     def test_callback_for_cod_order_rejected(self):
         self._checkout("cod")
         order = Order.objects.get()
         self.assertEqual(self._callback(order).status_code, 400)
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
+    def test_callback_requires_post(self):
+        self.assertEqual(self.client.get(reverse("liqpay_callback")).status_code, 405)
+
+    @override_settings(**LQ)
     def test_return_url_does_not_mark_paid(self):
         self._checkout("online")
         order = Order.objects.get()
-        r = self.client.post(reverse("order_return", args=[order.pk]))  # без CSRF-токена: WayForPay шле POST
+        r = self.client.post(reverse("order_return", args=[order.pk]))  # без CSRF-токена: LiqPay може слати POST
         self.assertRedirects(r, reverse("order_success", args=[order.pk]))
         order.refresh_from_db()
         self.assertNotEqual(order.payment_status, Order.PaymentStatus.PAID)
 
-    @override_settings(**WFP)
+    @override_settings(**LQ)
     def test_cancel_unpaid_returns_stock_and_keeps_paid(self):
         from datetime import timedelta
         from django.utils import timezone
@@ -1211,3 +1238,52 @@ class OnlinePaymentTests(TestCase):
         self.assertEqual(unpaid.status, Order.Status.CANCELED)
         self.assertEqual(paid.status, Order.Status.NEW)
         self.assertEqual(v.stock, before)
+
+
+class PaymentAdminTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        call_command("seed_shop", verbosity=0)
+        self.admin = get_user_model().objects.create_superuser("root", "root@example.com", "pass12345")
+        self.client.force_login(self.admin)
+        self.order = Order.objects.create(name="І", phone="1", city="К", address="А", total=100,
+                                          payment_method="online")
+
+    def _cb(self, status="success", payment_id=777):
+        from . import payments
+        data = payments.encode({"order_id": f"{self.order.pk}-1", "status": status, "currency": "UAH",
+                                "amount": 100.0, "payment_id": payment_id, "sender_card_mask2": "41****1111"})
+        return self.client.post(reverse("liqpay_callback"), {"data": data, "signature": payments.sign(data)})
+
+    @override_settings(**LQ)
+    def test_callback_is_logged_once_per_event(self):
+        from .models import Payment
+        self._cb(); self._cb()  # повтор не дублює
+        self._cb(status="failure")  # інша подія — окремий запис
+        self.assertEqual(Payment.objects.filter(order=self.order).count(), 2)
+        pay = Payment.objects.get(status="success")
+        self.assertEqual((pay.external_id, str(pay.amount), pay.currency), ("777", "100.00", "UAH"))
+        self.assertEqual(pay.payload["sender_card_mask2"], "41****1111")
+
+    @override_settings(**LQ)
+    def test_mismatched_amount_is_still_logged_but_not_paid(self):
+        from . import payments
+        from .models import Payment
+        data = payments.encode({"order_id": f"{self.order.pk}-1", "status": "success", "currency": "UAH", "amount": 1.0})
+        r = self.client.post(reverse("liqpay_callback"), {"data": data, "signature": payments.sign(data)})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(Payment.objects.get().amount, 1)
+        self.order.refresh_from_db()
+        self.assertNotEqual(self.order.payment_status, "paid")
+
+    @override_settings(**LQ)
+    def test_admin_pages_load_and_log_is_read_only(self):
+        self._cb()
+        self.assertContains(self.client.get(reverse("admin:internet_store_payment_changelist")), "777")
+        from .models import Payment
+        pay = Payment.objects.get()
+        self.assertEqual(self.client.get(reverse("admin:internet_store_payment_change", args=[pay.pk])).status_code, 200)
+        self.assertEqual(self.client.get(reverse("admin:internet_store_payment_add")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("admin:internet_store_payment_delete", args=[pay.pk])).status_code, 403)
+        r = self.client.get(reverse("admin:internet_store_order_change", args=[self.order.pk]))
+        self.assertContains(r, "777")

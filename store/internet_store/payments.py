@@ -1,10 +1,10 @@
-"""Онлайн-оплата через WayForPay (платіжна сторінка, на якій доступний Google Pay).
+"""Онлайн-оплата через LiqPay (платіжна сторінка LiqPay, на якій доступні картки, Google Pay та інші способи).
 
-Потік: замовлення створюється з payment_method=online → покупця відправляють POST-формою
-на платіжну сторінку WayForPay → WayForPay викликає serviceUrl (callback) → ТІЛЬКИ тоді,
-після перевірки підпису й суми, замовлення позначається оплаченим. Повернення покупця
-на returnUrl нічого не підтверджує.
+Потік: замовлення створюється з payment_method=online → покупця відправляють POST-формою (data + signature)
+на платіжну сторінку LiqPay → LiqPay викликає server_url (callback) → ТІЛЬКИ тоді, після перевірки підпису,
+суми й валюти, замовлення позначається оплаченим. Повернення покупця на result_url нічого не підтверджує.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -18,26 +18,27 @@ from django.utils import timezone
 
 log = logging.getLogger(__name__)
 
-PAY_URL = "https://secure.wayforpay.com/pay"
+PAY_URL = "https://www.liqpay.ua/api/3/checkout"
 CURRENCY = "UAH"
+FAILED_STATUSES = {"failure", "error"}
 
 
 def enabled():
-    return bool(settings.WAYFORPAY_MERCHANT_ACCOUNT and settings.WAYFORPAY_SECRET_KEY and settings.WAYFORPAY_DOMAIN)
+    return bool(settings.LIQPAY_PUBLIC_KEY and settings.LIQPAY_PRIVATE_KEY)
 
 
-def sign(values):
-    """HMAC_MD5 від значень, з'єднаних через «;» (схема підпису WayForPay)."""
-    msg = ";".join(str(v) for v in values).encode("utf-8")
-    return hmac.new(settings.WAYFORPAY_SECRET_KEY.encode("utf-8"), msg, hashlib.md5).hexdigest()
+def sign(data):
+    """base64(sha1(private_key + data + private_key)) — схема підпису LiqPay."""
+    raw = (settings.LIQPAY_PRIVATE_KEY + data + settings.LIQPAY_PRIVATE_KEY).encode("utf-8")
+    return base64.b64encode(hashlib.sha1(raw).digest()).decode("ascii")
 
 
-def _money(value):
-    return f"{Decimal(value):.2f}"
+def encode(params):
+    return base64.b64encode(json.dumps(params).encode("utf-8")).decode("ascii")
 
 
 def order_reference(order):
-    # Для кожної спроби оплати — унікальний референс: WayForPay не дозволяє повторно використати старий.
+    # Для кожної спроби оплати — унікальний order_id: LiqPay не дозволяє повторно використати старий.
     return f"{order.pk}-{int(time.time())}"
 
 
@@ -48,73 +49,64 @@ def reference_order_pk(reference):
 
 def build_form(order, return_url, service_url):
     """Поля POST-форми для переходу на платіжну сторінку. Повертає список (name, value)."""
-    items = list(order.items.all())
-    names = [i.full_name for i in items]
-    counts = [str(i.quantity) for i in items]
-    prices = [_money(i.price) for i in items]
-    ref = order_reference(order)
-    date = int(order.created.timestamp())
-    amount = _money(order.total)
-    signature = sign(
-        [settings.WAYFORPAY_MERCHANT_ACCOUNT, settings.WAYFORPAY_DOMAIN, ref, date, amount, CURRENCY,
-         *names, *counts, *prices]
-    )
-    fields = [
-        ("merchantAccount", settings.WAYFORPAY_MERCHANT_ACCOUNT),
-        ("merchantAuthType", "SimpleSignature"),
-        ("merchantDomainName", settings.WAYFORPAY_DOMAIN),
-        ("merchantSignature", signature),
-        ("orderReference", ref),
-        ("orderDate", date),
-        ("amount", amount),
-        ("currency", CURRENCY),
-        ("returnUrl", return_url),
-        ("serviceUrl", service_url),
-        ("language", "UA"),
-        ("clientFirstName", order.name),
-        ("clientPhone", order.phone),
-    ]
-    if order.email:
-        fields.append(("clientEmail", order.email))
-    if settings.WAYFORPAY_PAYMENT_SYSTEMS:
-        fields.append(("paymentSystems", settings.WAYFORPAY_PAYMENT_SYSTEMS))
-    for n, c, p in zip(names, counts, prices):
-        fields += [("productName[]", n), ("productCount[]", c), ("productPrice[]", p)]
-    return fields
+    params = {
+        "version": 3,
+        "public_key": settings.LIQPAY_PUBLIC_KEY,
+        "action": "pay",
+        "amount": float(order.total),
+        "currency": CURRENCY,
+        "description": f"Замовлення №{order.pk}",
+        "order_id": order_reference(order),
+        "result_url": return_url,
+        "server_url": service_url,
+        "language": "uk",
+    }
+    if settings.LIQPAY_SANDBOX:
+        params["sandbox"] = 1
+    if settings.LIQPAY_PAYTYPES:
+        params["paytypes"] = settings.LIQPAY_PAYTYPES
+    data = encode(params)
+    return [("data", data), ("signature", sign(data))]
 
 
-def parse_callback(request):
-    """Тіло callback — JSON. Числа лишаємо рядками «як прийшли»: саме з них WayForPay рахує підпис."""
-    body = request.body.decode("utf-8") or "{}"
+def verify_callback(request):
+    """Перевіряє підпис callback і повертає розкодований payload (dict) або None."""
+    data = request.POST.get("data", "")
+    signature = request.POST.get("signature", "")
+    if not data or not signature or not hmac.compare_digest(sign(data), signature):
+        return None
     try:
-        data = json.loads(body, parse_float=str, parse_int=str)
+        payload = json.loads(base64.b64decode(data), parse_float=Decimal)
     except ValueError:
-        # деякі конфігурації шлють JSON як єдиний ключ form-urlencoded
-        keys = list(request.POST.keys())
-        try:
-            data = json.loads(keys[0], parse_float=str, parse_int=str) if keys else {}
-        except ValueError:
-            data = {}
-    return data if isinstance(data, dict) else {}
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
-def callback_signature_ok(data):
-    keys = ("merchantAccount", "orderReference", "amount", "currency", "authCode", "cardPan",
-            "transactionStatus", "reasonCode")
-    expected = sign([data.get(k, "") for k in keys])
-    return hmac.compare_digest(expected, str(data.get("merchantSignature", "")))
+def is_paid_status(status):
+    # «sandbox» — успішний тестовий платіж; у бойовому режимі його за оплату не вважаємо.
+    return status == "success" or (status == "sandbox" and settings.LIQPAY_SANDBOX)
 
 
-def accept_response(reference):
-    ts = int(time.time())
-    return {"orderReference": reference, "status": "accept", "time": ts, "signature": sign([reference, "accept", ts])}
+def _record(order, payload, amount):
+    """Журнал платежів для адмінки. Однакові повторні callback не дублюються."""
+    from .models import Payment
+
+    Payment.objects.get_or_create(
+        order=order, reference=str(payload.get("order_id", ""))[:64],
+        external_id=str(payload.get("payment_id", ""))[:64], status=str(payload.get("status", ""))[:32],
+        defaults={
+            "amount": amount.quantize(Decimal("0.01")) if amount is not None and amount.is_finite() else None,
+            "currency": str(payload.get("currency", ""))[:3],
+            "payload": json.loads(json.dumps(payload, default=str)),
+        },
+    )
 
 
-def apply_callback(data):
+def apply_callback(payload):
     """Застосовує перевірений callback до замовлення. Ідемпотентно. Повертає True, якщо callback прийнято."""
     from .models import Order
 
-    pk = reference_order_pk(data.get("orderReference", ""))
+    pk = reference_order_pk(payload.get("order_id", ""))
     if pk is None:
         return False
     with transaction.atomic():
@@ -122,21 +114,28 @@ def apply_callback(data):
         if order is None:
             return False
         try:
-            amount_ok = Decimal(str(data.get("amount"))) == order.total
+            amount = Decimal(str(payload.get("amount")))
+            amount_ok = amount == order.total
         except (InvalidOperation, ValueError):
-            amount_ok = False
-        if not amount_ok or data.get("currency") != CURRENCY:
-            log.error("WayForPay: сума/валюта не збігаються для замовлення %s: %r", pk, data)
+            amount, amount_ok = None, False
+        _record(order, payload, amount)
+        if not amount_ok or payload.get("currency") != CURRENCY:
+            log.error("LiqPay: сума/валюта не збігаються для замовлення %s: %r", pk, payload)
             return False
-        if data.get("transactionStatus") == "Approved":
+        status = payload.get("status")
+        if is_paid_status(status):
             if order.payment_status != Order.PaymentStatus.PAID:
                 order.payment_status = Order.PaymentStatus.PAID
                 order.paid_at = timezone.now()
                 order.save(update_fields=["payment_status", "paid_at"])
                 if order.status == Order.Status.CANCELED:
                     # Гроші прийшли вже після автоскасування: замовлення не воскрешаємо, потрібне ручне рішення.
-                    log.error("WayForPay: замовлення %s оплачене після скасування — потрібне повернення коштів", pk)
-        elif order.payment_status != Order.PaymentStatus.PAID:
-            order.payment_status = Order.PaymentStatus.FAILED
-            order.save(update_fields=["payment_status"])
+                    log.error("LiqPay: замовлення %s оплачене після скасування — потрібне повернення коштів", pk)
+        elif status in FAILED_STATUSES:
+            if order.payment_status != Order.PaymentStatus.PAID:
+                order.payment_status = Order.PaymentStatus.FAILED
+                order.save(update_fields=["payment_status"])
+        elif status == "reversed":
+            log.warning("LiqPay: платіж за замовлення %s повернено (reversed) — перевірте замовлення вручну", pk)
+        # інші статуси (processing, wait_*, 3ds_verify ...) — проміжні, нічого не змінюємо
     return True
