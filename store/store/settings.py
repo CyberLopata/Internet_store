@@ -178,6 +178,10 @@ LIQPAY_PUBLIC_KEY = os.environ.get('LIQPAY_PUBLIC_KEY', '')
 LIQPAY_PRIVATE_KEY = os.environ.get('LIQPAY_PRIVATE_KEY', '')
 LIQPAY_SANDBOX = os.environ.get('LIQPAY_SANDBOX', '').lower() in ('1', 'true', 'yes')  # тестовий режим
 LIQPAY_PAYTYPES = os.environ.get('LIQPAY_PAYTYPES', '')  # напр. "card,gpay"; порожньо = усі способи з кабінету
+# Сповіщення продавцю в Telegram (бот створюється в @BotFather). Без токена й chat_id вимкнено.
+TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '')
+TELEGRAM_CHAT_IDS = [c.strip() for c in os.environ.get('TELEGRAM_CHAT_IDS', '').split(',') if c.strip()]
+SITE_URL = os.environ.get('SITE_URL', '')  # напр. https://shop.example — для посилань у повідомленнях
 UNPAID_ORDER_TIMEOUT_MINUTES = int(os.environ.get('UNPAID_ORDER_TIMEOUT_MINUTES', '30'))
 
 # ---- REST API (Django REST Framework), адреси /api/ ----

@@ -7,3 +7,5 @@ class InternetStoreConfig(AppConfig):
 
     def ready(self):
         from . import favorites  # noqa: F401  (підключає сигнал злиття обраного після входу)
+        from . import notifications
+        notifications.connect()  # сигнали сповіщень у Telegram (відгуки, чат)

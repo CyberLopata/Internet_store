@@ -16,6 +16,8 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from . import notifications
+
 log = logging.getLogger(__name__)
 
 PAY_URL = "https://www.liqpay.ua/api/3/checkout"
@@ -128,6 +130,7 @@ def apply_callback(payload):
                 order.payment_status = Order.PaymentStatus.PAID
                 order.paid_at = timezone.now()
                 order.save(update_fields=["payment_status", "paid_at"])
+                transaction.on_commit(lambda: notifications.order_paid(pk))
                 if order.status == Order.Status.CANCELED:
                     # Гроші прийшли вже після автоскасування: замовлення не воскрешаємо, потрібне ручне рішення.
                     log.error("LiqPay: замовлення %s оплачене після скасування — потрібне повернення коштів", pk)

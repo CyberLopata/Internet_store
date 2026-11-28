@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_http_methods
 
-from . import novaposhta, payments
+from . import notifications, novaposhta, payments
 from .cart import Cart
 from .forms import CheckoutForm, ReviewForm
 from . import recent as recent_views
@@ -310,6 +310,7 @@ def order_cancel(request, pk):
             order.status = Order.Status.CANCELED
             order.save()
             messages.success(request, f"Замовлення №{pk} скасовано.")
+            transaction.on_commit(lambda: notifications.order_cancelled_by_customer(pk))
         elif order.payment_status == Order.PaymentStatus.PAID:
             messages.error(request, "Оплачене замовлення скасовується через підтримку: зв'яжіться з нами, "
                                     "і ми повернемо кошти.")

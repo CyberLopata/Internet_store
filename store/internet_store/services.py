@@ -1,6 +1,7 @@
 """Бізнес-логіка, спільна для HTML-сайту і REST API."""
 from django.db import transaction
 
+from . import notifications
 from .models import OrderItem, ProductVariant, get_profile
 
 
@@ -37,6 +38,7 @@ def place_order(order, items, user=None):
                 fresh = locked[i["variant"].pk]
                 fresh.stock -= i["quantity"]
                 fresh.save(update_fields=["stock"])
+        transaction.on_commit(lambda: notifications.order_created(order.pk))  # після коміту: позиції вже збережені
     return order
 
 

@@ -1363,3 +1363,142 @@ class OrderCancelTests(TestCase):
         page = self.client.get(url)
         self.assertContains(page, "скасовано")
         self.assertNotContains(page, 'class="order-cancel"')
+
+
+TG = dict(TELEGRAM_BOT_TOKEN="123:secret-token", TELEGRAM_CHAT_IDS=["111", "222"], TELEGRAM_ASYNC=False,
+          SITE_URL="https://shop.example")
+
+
+class TelegramNotificationTests(TestCase):
+    def setUp(self):
+        from unittest import mock
+        call_command("seed_shop", verbosity=0)
+        self.product = Product.objects.filter(variants__isnull=True).first()
+        self.sent = []
+        patcher = mock.patch("internet_store.notifications._api_call",
+                             side_effect=lambda method, payload, token=None: self.sent.append((method, payload)))
+        self.api = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def texts(self):
+        return [p["text"] for m, p in self.sent if m == "sendMessage"]
+
+    def _checkout(self, name="Іван", method=None):
+        self.client.post(reverse("cart_add", args=[self.product.pk]), {"quantity": 2})
+        data = {"name": name, "phone": "+380501112233", "city": "Київ", "address": "НП №1", "comment": "Подзвоніть"}
+        if method:
+            data["payment_method"] = method
+        return self.client.post(reverse("checkout"), data)
+
+    def test_nothing_sent_when_not_configured(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self._checkout()
+        self.assertEqual(self.sent, [])
+
+    @override_settings(**TG)
+    def test_new_order_goes_to_every_chat_with_details(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self._checkout()
+        order = Order.objects.get()
+        self.assertEqual([p["chat_id"] for m, p in self.sent], ["111", "222"])
+        text = self.texts()[0]
+        for part in (f"Нове замовлення №{order.pk}", "Іван", "+380501112233", "Київ", "× 2", "Разом", "Подзвоніть",
+                     f"https://shop.example/admin/internet_store/order/{order.pk}/change/"):
+            self.assertIn(part, text)
+        self.assertEqual(self.sent[0][1]["parse_mode"], "HTML")
+
+    @override_settings(**TG)
+    def test_user_input_is_html_escaped(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self._checkout(name="<b>Хакер</b> & <script>")
+        text = self.texts()[0]
+        self.assertNotIn("<script>", text)
+        self.assertIn("&lt;b&gt;Хакер&lt;/b&gt; &amp; &lt;script&gt;", text)
+
+    @override_settings(**TG)
+    def test_telegram_failure_does_not_break_checkout(self):
+        from internet_store import notifications
+        self.api.side_effect = notifications.TelegramError("HTTP 401 Unauthorized")
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self._checkout()
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(Order.objects.count(), 1)
+
+    @override_settings(**TG)
+    def test_unexpected_error_in_sender_does_not_break_checkout_and_hides_token(self):
+        self.api.side_effect = RuntimeError("boom https://api.telegram.org/bot123:secret-token/sendMessage")
+        with self.assertLogs("internet_store.notifications", level="WARNING") as logs:
+            with self.captureOnCommitCallbacks(execute=True):
+                r = self._checkout()
+        self.assertEqual(r.status_code, 302)
+        self.assertNotIn("secret-token", "\n".join(logs.output))
+
+    @override_settings(**TG, **LQ)
+    def test_payment_notified_once_even_if_callback_repeats(self):
+        from . import payments
+        order = Order.objects.create(name="П", phone="1", city="К", address="А", total=100, payment_method="online")
+        data = payments.encode({"order_id": f"{order.pk}-1", "status": "success", "currency": "UAH", "amount": 100.0})
+        for _ in range(2):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(reverse("liqpay_callback"), {"data": data, "signature": payments.sign(data)})
+        paid = [t for t in self.texts() if "оплачено" in t]
+        self.assertEqual(len(paid), 2)  # 2 чати × 1 подія: повторний callback нового сповіщення не дає
+        self.assertIn(f"№{order.pk}", paid[0])
+
+    @override_settings(**TG)
+    def test_customer_cancel_is_notified(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self._checkout()
+        order = Order.objects.get()
+        self.sent.clear()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse("order_cancel", args=[order.pk]))
+        self.assertIn("скасував замовлення", self.texts()[0])
+
+    @override_settings(**TG)
+    def test_review_is_notified(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            Review.objects.create(product=self.product, name="Олена", rating=4, text="Гарні <кросівки>")
+        text = self.texts()[0]
+        self.assertIn("4/5", text)
+        self.assertIn(self.product.name, text)
+        self.assertIn("Олена", text)
+        self.assertIn("Гарні &lt;кросівки&gt;", text)
+
+    @override_settings(**TG)
+    def test_chat_notifies_only_first_unread_customer_message(self):
+        from .models import ChatMessage, ChatThread
+        thread = ChatThread.objects.create()
+        with self.captureOnCommitCallbacks(execute=True):
+            ChatMessage.objects.create(thread=thread, text="Є розмір 41?", product=self.product)
+        self.assertEqual(len(self.texts()), 2)  # 2 чати
+        self.assertIn("Є розмір 41?", self.texts()[0])
+        self.sent.clear()
+        with self.captureOnCommitCallbacks(execute=True):
+            ChatMessage.objects.create(thread=thread, text="Ало?")  # ще непрочитане попереднє
+            ChatMessage.objects.create(thread=thread, seller=True, text="Так, є")  # відповідь продавця
+        self.assertEqual(self.sent, [])
+
+    @override_settings(**TG)
+    def test_long_content_is_sent_within_limit(self):
+        from . import notifications
+        notifications.send("x" * 5000)
+        self.assertLessEqual(len(self.texts()[0]), notifications.MAX_LEN)
+
+    @override_settings(**TG)
+    def test_management_commands(self):
+        from io import StringIO
+        self.api.side_effect = None
+        with mock_api_result([{"message": {"chat": {"id": 555, "type": "private", "first_name": "Продавець"}}}]) as m:
+            out = StringIO()
+            call_command("telegram_chat_id", stdout=out)
+        self.assertIn("555", out.getvalue())
+        self.assertIn("Продавець", out.getvalue())
+        out = StringIO()
+        call_command("telegram_test", stdout=out)
+        self.assertEqual(out.getvalue().count("OK"), 2)
+
+
+def mock_api_result(result):
+    from unittest import mock
+    return mock.patch("internet_store.notifications._api_call", return_value=result)
