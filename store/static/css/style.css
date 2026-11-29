@@ -446,3 +446,11 @@ a.rate:hover{color:var(--primary)}
 .check{display:flex;align-items:center;gap:8px;font-size:14px;margin:4px 0}
 .filters-actions{display:flex;gap:8px;align-items:center;grid-column:1/-1}
 .filters-actions .add,.filters-actions .cta-outline{width:auto;padding:9px 18px;font-size:14px}
+.trk-transit{--dot:#2f4fd8}.trk-arrived{--dot:#fb8c00}.trk-delivered{--dot:#2e9e5b}.trk-problem{--dot:#d92d20}
+
+/* повідомити про наявність */
+.notify{border:1px solid var(--border);border-radius:12px;margin:12px 0;background:var(--surface)}
+.notify>summary{cursor:pointer;padding:10px 14px;font-weight:600;font-size:14px}
+.notify-form{display:grid;gap:10px;padding:0 14px 14px}
+.notify-form label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.notify-form select,.notify-form input[type=email]{padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font-size:14px}

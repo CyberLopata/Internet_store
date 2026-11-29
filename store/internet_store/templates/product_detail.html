@@ -56,8 +56,9 @@
       </div>
       <button class="add" type="submit" data-add-btn>Додати до кошика</button>
     </form>
+    {% if sold_out_variants %}{% include "partials/_notify_me.html" %}{% endif %}
 
-    <div class="ask">{% include "partials/_fav_button.html" with pid=product.pk label=True %}{% if not user.is_staff %}<button type="button" class="cta-outline" data-chat-open data-product-id="{{ product.pk }}" data-product-name="{{ product.name }}">💬 Запитати продавця (наприклад, про розмір чи наявність)</button>{% endif %}</button></div>
+    <div class="ask">{% include "partials/_fav_button.html" with pid=product.pk label=True %}{% if not user.is_staff %}<button type="button" class="cta-outline" data-chat-open data-product-id="{{ product.pk }}" data-product-name="{{ product.name }}">💬 Запитати продавця (наприклад, про розмір чи наявність)</button>{% endif %}</div>
 
     <ul class="guarantees">
       <li>🚚 <span>Нова пошта по всій Україні, безкоштовно від {{ SHOP.free_delivery_from }} ₴. <a href="{% url 'delivery' %}">Доставка та оплата</a></span></li>
@@ -117,6 +118,11 @@
     </form>
   </div>
 </section>
+
+{% if bought_together %}
+<h2>З цим товаром купують</h2>
+<div class="grid">{% for p in bought_together %}{% include "partials/_product_card.html" %}{% endfor %}</div>
+{% endif %}
 
 {% if related %}
 <h2>Схожі товари</h2>

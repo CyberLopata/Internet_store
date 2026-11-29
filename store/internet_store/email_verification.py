@@ -63,14 +63,16 @@ def issue_code(pending):
         raise VerificationError("Не вдалося надіслати лист. Перевірте адресу й спробуйте ще раз.") from None
 
 
-def start(email, first_name, phone, password_hash):
+def start(email, first_name, last_name, patronymic, phone, password_hash):
     """Починає реєстрацію: зберігає заявку й надсилає код. Повторна спроба з тим самим email оновлює заявку."""
     PendingRegistration.objects.filter(created__lt=timezone.now() - STALE_AFTER).delete()
     pending, created = PendingRegistration.objects.get_or_create(
-        email=email, defaults={"first_name": first_name, "phone": phone, "password_hash": password_hash})
+        email=email, defaults={"first_name": first_name, "last_name": last_name, "patronymic": patronymic,
+                               "phone": phone, "password_hash": password_hash})
     if not created:
-        pending.first_name, pending.phone, pending.password_hash = first_name, phone, password_hash
-        pending.save(update_fields=["first_name", "phone", "password_hash"])
+        pending.first_name, pending.last_name, pending.patronymic = first_name, last_name, patronymic
+        pending.phone, pending.password_hash = phone, password_hash
+        pending.save(update_fields=["first_name", "last_name", "patronymic", "phone", "password_hash"])
     try:
         issue_code(pending)
     except VerificationError as e:
@@ -102,12 +104,12 @@ def confirm(pending, code):
                 pending.delete()
                 raise VerificationError("Акаунт з таким email уже існує. Спробуйте увійти.")
             user = User(username=pending.email, email=pending.email, first_name=pending.first_name,
-                        password=pending.password_hash)
+                        last_name=pending.last_name, password=pending.password_hash)
             user.save()
-            if pending.phone:
+            if pending.phone or pending.patronymic:
                 profile = get_profile(user)
-                profile.phone = pending.phone
-                profile.save(update_fields=["phone"])
+                profile.phone, profile.patronymic = pending.phone, pending.patronymic
+                profile.save(update_fields=["phone", "patronymic"])
             pending.delete()
     except IntegrityError:
         raise VerificationError("Акаунт з таким email уже існує. Спробуйте увійти.") from None

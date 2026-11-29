@@ -1,6 +1,9 @@
+import time
 from decimal import Decimal
 
 from django.contrib import messages
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from django.core.paginator import Paginator
 from django.db.models import Avg, Count, F, Prefetch, Q
@@ -13,13 +16,14 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_http_methods
 
 from . import filters as catalog_filters
-from . import notifications, novaposhta, payments, promos
+from . import notifications, novaposhta, payments, promos, recommendations, stock_alerts
 from .cart import Cart
 from .forms import CheckoutForm, ReviewForm
 from . import recent as recent_views
 from .search import search_products
 from .services import OutOfStock, place_order, remember_delivery
-from .models import Category, Order, OrderItem, Product, ProductVariant, ReviewPhoto, get_profile
+from .models import (Category, Order, OrderItem, Product, ProductVariant, ReviewPhoto, StockSubscription,
+                     full_name, get_profile)
 
 PAGE_SIZE = 12
 
@@ -85,7 +89,8 @@ def catalog(request, slug=None):
 
 def product_detail(request, slug):
     product = get_object_or_404(Product.objects.select_related("category").prefetch_related("variants"), slug=slug, is_active=True)
-    related = Product.objects.filter(category=product.category, is_active=True).exclude(pk=product.pk).prefetch_related("variants")[:4]
+    together = recommendations.bought_together(product)
+    related = recommendations.similar(product, exclude_ids=[p.pk for p in together])
     recent = recent_views.recent_products(request, exclude=product.pk)
     recent_views.remember(request, product)
     initial = {"name": request.user.first_name} if request.user.is_authenticated else None
@@ -128,7 +133,9 @@ def product_detail(request, slug):
     } for v in product.active_variants]
     return render(request, "product_detail.html", {
         "product": product,
+        "sold_out_variants": [v for v in product.active_variants if v.stock <= 0],
         "variants_data": variants_data,
+        "bought_together": together,
         "related": related,
         "gallery": gallery,
         "gallery_colors": gallery_colors,
@@ -141,6 +148,60 @@ def product_detail(request, slug):
         "just_reviewed": request.GET.get("reviewed") in ("1", "photos"),
         "reviewed_photos": request.GET.get("reviewed") == "photos",
     })
+
+
+SUBSCRIBE_LIMIT_PER_HOUR = 10
+
+
+@require_POST
+def stock_subscribe(request):
+    """«Повідомити про наявність»: запам'ятовує email для товару (конкретного варіанту або будь-якого)."""
+    raw_product = request.POST.get("product", "").strip()
+    product = Product.objects.filter(pk=raw_product, is_active=True).first() if raw_product.isdigit() else None
+    back = product.get_absolute_url() if product else "catalog"
+    if product is None or request.POST.get("website"):  # без товару або спрацювала приманка
+        return _back(request, fallback=back)
+    try:
+        validate_email(request.POST.get("email", "").strip())
+    except ValidationError:
+        messages.error(request, "Вкажіть коректний email.")
+        return _back(request, fallback=back)
+    email = request.POST["email"].strip().lower()
+    variant = None
+    raw = request.POST.get("variant", "").strip()
+    if raw:
+        variant = product.variants.filter(pk=raw if raw.isdigit() else 0, is_active=True).first()
+        if variant is None:
+            return _back(request, fallback=back)
+    # чекати немає чого, якщо обраний варіант є (а для «будь-якого» — якщо немає жодного розпроданого)
+    already = variant.stock > 0 if variant is not None else not any(v.stock <= 0 for v in product.active_variants)
+    if already:
+        messages.info(request, "Цей варіант уже є в наявності — можна додати його до кошика.")
+        return _back(request, fallback=back)
+    now = time.time()
+    recent = [t for t in request.session.get("stock_subs", []) if now - t < 3600]
+    if len(recent) >= SUBSCRIBE_LIMIT_PER_HOUR:
+        messages.error(request, "Забагато запитів. Спробуйте пізніше.")
+        return _back(request, fallback=back)
+    active = StockSubscription.objects.filter(email=email, notified_at__isnull=True)
+    if not active.filter(product=product, variant=variant).exists():
+        if active.count() >= stock_alerts.MAX_ACTIVE_PER_EMAIL:
+            messages.error(request, "Для цього email уже створено забагато підписок.")
+            return _back(request, fallback=back)
+        StockSubscription.objects.create(
+            product=product, variant=variant, email=email, user=request.user if request.user.is_authenticated else None)
+        request.session["stock_subs"] = [*recent, now]
+    messages.success(request, f"Готово! Напишемо на {email}, щойно товар з'явиться.")  # однаково для нової й наявної підписки
+    return _back(request, fallback=back)
+
+
+def stock_unsubscribe(request, tok):
+    sub = stock_alerts.sub_from_token(tok)
+    if request.method == "POST":
+        if sub:
+            sub.delete()
+        return render(request, "stock_unsubscribed.html", {"done": True})
+    return render(request, "stock_unsubscribed.html", {"sub": sub})
 
 
 def _back(request, fallback="cart"):
@@ -267,7 +328,7 @@ def _checkout_initial(user):
     """Дані покупця для автозаповнення форми оформлення."""
     profile = get_profile(user)
     return {
-        "name": user.get_full_name() or user.first_name, "phone": profile.phone, "email": user.email,
+        "name": full_name(user) or user.first_name, "phone": profile.phone, "email": user.email,
         "city": profile.city, "address": profile.address,
     }
 

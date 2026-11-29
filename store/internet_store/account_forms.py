@@ -1,3 +1,5 @@
+import re
+
 from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import AuthenticationForm
@@ -11,6 +13,16 @@ from .models import get_profile
 
 User = get_user_model()
 
+NAME_RE = re.compile(r"^[^\W\d_]+(?:[\s'’ʼ`\-][^\W\d_]+)*$")
+
+
+def clean_person_name(value, label):
+    """Ім'я, прізвище або по батькові: лише літери, пробіли, дефіс і апостроф (без цифр і розмітки)."""
+    value = re.sub(r"\s+", " ", (value or "").strip())
+    if value and not NAME_RE.match(value):
+        raise ValidationError(f"{label}: використовуйте лише літери (можна дефіс і апостроф).")
+    return value
+
 
 def email_taken(email, exclude_pk=None):
     """Чи зайнятий email (як логін або як адреса іншого акаунта), без урахування регістру."""
@@ -21,9 +33,17 @@ def email_taken(email, exclude_pk=None):
 
 
 class RegisterForm(forms.Form):
+    last_name = forms.CharField(
+        label="Прізвище", max_length=150,
+        widget=forms.TextInput(attrs={"placeholder": "Ваше прізвище", "autocomplete": "family-name"}),
+    )
     first_name = forms.CharField(
         label="Ім'я", max_length=150,
         widget=forms.TextInput(attrs={"placeholder": "Ваше ім'я", "autocomplete": "given-name"}),
+    )
+    patronymic = forms.CharField(
+        label="По батькові", max_length=150, required=False,
+        widget=forms.TextInput(attrs={"placeholder": "По батькові (якщо є)", "autocomplete": "additional-name"}),
     )
     email = forms.EmailField(
         label="Email", max_length=150,
@@ -46,7 +66,13 @@ class RegisterForm(forms.Form):
     website = forms.CharField(required=False, widget=forms.TextInput(attrs={"tabindex": "-1", "autocomplete": "off"}))
 
     def clean_first_name(self):
-        return self.cleaned_data["first_name"].strip()
+        return clean_person_name(self.cleaned_data["first_name"], "Ім'я")
+
+    def clean_last_name(self):
+        return clean_person_name(self.cleaned_data["last_name"], "Прізвище")
+
+    def clean_patronymic(self):
+        return clean_person_name(self.cleaned_data["patronymic"], "По батькові")
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip().lower()
@@ -62,7 +88,8 @@ class RegisterForm(forms.Form):
                 self.add_error("password2", "Паролі не збігаються.")
             else:
                 email = data.get("email", "")
-                candidate = User(username=email, email=email, first_name=data.get("first_name", ""))
+                candidate = User(username=email, email=email, first_name=data.get("first_name", ""),
+                                 last_name=data.get("last_name", ""))
                 try:
                     validate_password(p1, candidate)
                 except ValidationError as e:
@@ -90,8 +117,9 @@ class LoginForm(AuthenticationForm):
 
 
 class ProfileForm(forms.Form):
-    first_name = forms.CharField(label="Ім'я", max_length=150)
     last_name = forms.CharField(label="Прізвище", max_length=150, required=False)
+    first_name = forms.CharField(label="Ім'я", max_length=150)
+    patronymic = forms.CharField(label="По батькові", max_length=150, required=False)
     email = forms.EmailField(label="Email", max_length=150)
     phone = forms.CharField(
         label="Телефон", max_length=32, required=False,
@@ -107,14 +135,20 @@ class ProfileForm(forms.Form):
         self.user = user
         profile = get_profile(user)
         initial = {
-            "first_name": user.first_name, "last_name": user.last_name, "email": user.email,
-            "phone": profile.phone, "city": profile.city, "address": profile.address,
+            "first_name": user.first_name, "last_name": user.last_name, "patronymic": profile.patronymic,
+            "email": user.email, "phone": profile.phone, "city": profile.city, "address": profile.address,
         }
         initial.update(kwargs.pop("initial", None) or {})
         super().__init__(*args, initial=initial, **kwargs)
 
     def clean_first_name(self):
-        return self.cleaned_data["first_name"].strip()
+        return clean_person_name(self.cleaned_data["first_name"], "Ім'я")
+
+    def clean_last_name(self):
+        return clean_person_name(self.cleaned_data["last_name"], "Прізвище")
+
+    def clean_patronymic(self):
+        return clean_person_name(self.cleaned_data["patronymic"], "По батькові")
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip().lower()
@@ -126,11 +160,12 @@ class ProfileForm(forms.Form):
         user, d = self.user, self.cleaned_data
         # Якщо логін збігався з email (так створює реєстрація), тримаємо їх синхронними.
         sync_username = user.username.lower() == (user.email or "").lower()
-        user.first_name, user.last_name, user.email = d["first_name"], d["last_name"].strip(), d["email"]
+        user.first_name, user.last_name, user.email = d["first_name"], d["last_name"], d["email"]
         if sync_username:
             user.username = d["email"]
         profile = get_profile(user)
         profile.phone, profile.city, profile.address = d["phone"], d["city"], d["address"]
+        profile.patronymic = d["patronymic"]
         with transaction.atomic():
             user.save()
             profile.save()

@@ -16,6 +16,12 @@
     </div>
     <h3>Доставка</h3>
     <p>{{ order.name }}, {{ order.phone }}<br>{{ order.city }}, {{ order.address }}</p>
+    {% if order.ttn %}
+    <h3>Відстеження посилки</h3>
+    <p>ТТН Нової пошти: <b>{{ order.ttn }}</b></p>
+    {% if tracking %}<p><span class="badge-st trk-{{ tracking.state }}">{{ tracking.status }}</span>{% if tracking.warehouse %}<br><span class="muted">{{ tracking.warehouse }}</span>{% endif %}</p>{% endif %}
+    <p><a href="{{ order.tracking_url }}" target="_blank" rel="noopener">Відстежити на сайті Нової пошти →</a></p>
+    {% endif %}
     {% if order.comment %}<h3>Коментар</h3><p>{{ order.comment|linebreaksbr }}</p>{% endif %}
     {% include "partials/_order_cancel.html" %}
     <p><a class="back" href="{% url 'account_orders' %}">← До всіх замовлень</a></p>

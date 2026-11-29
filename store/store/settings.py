@@ -226,6 +226,8 @@ TELEGRAM_CHAT_IDS = [c.strip() for c in os.environ.get('TELEGRAM_CHAT_IDS', '').
 # Якщо задано, сповіщення надходять лише туди (а не в TELEGRAM_CHAT_IDS).
 TELEGRAM_FORUM_CHAT_ID = os.environ.get('TELEGRAM_FORUM_CHAT_ID', '').strip()
 SITE_URL = os.environ.get('SITE_URL', '')  # напр. https://shop.example — для посилань у повідомленнях
+# Лист «товар знову в наявності» надсилається у фоновому потоці, щоб не затримувати збереження в адмінці.
+STOCK_NOTIFY_ASYNC = _env_bool('STOCK_NOTIFY_ASYNC', True)
 UNPAID_ORDER_TIMEOUT_MINUTES = int(os.environ.get('UNPAID_ORDER_TIMEOUT_MINUTES', '30'))
 
 # ---- REST API (Django REST Framework), адреси /api/ ----

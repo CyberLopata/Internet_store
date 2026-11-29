@@ -9,7 +9,7 @@ class CheckoutForm(forms.ModelForm):
         fields = ["name", "phone", "email", "city", "address", "comment", "payment_method"]
         widgets = {
             "payment_method": forms.RadioSelect,
-            "name": forms.TextInput(attrs={"placeholder": "Ім'я та прізвище", "autocomplete": "name"}),
+            "name": forms.TextInput(attrs={"placeholder": "Прізвище Ім'я По батькові", "autocomplete": "name"}),
             "phone": forms.TextInput(attrs={"placeholder": "+380...", "autocomplete": "tel", "inputmode": "tel"}),
             "email": forms.EmailInput(attrs={"placeholder": "Email (необов'язково)", "autocomplete": "email"}),
             "city": forms.TextInput(attrs={"placeholder": "Місто"}),

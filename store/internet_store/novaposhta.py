@@ -50,13 +50,13 @@ def _call(model, method, props):
     return data.get("data") or []
 
 
-def _cached(key, fn):
+def _cached(key, fn, ttl=CACHE_TTL):
     key = "np:" + hashlib.md5(key.encode()).hexdigest()
     hit = cache.get(key)
     if hit is not None:
         return hit
     value = fn()
-    cache.set(key, value, CACHE_TTL)
+    cache.set(key, value, ttl)
     return value
 
 
@@ -101,3 +101,54 @@ def search_warehouses(city_ref, query=""):
         } for w in data if isinstance(w, dict) and w.get("Description")]
 
     return _cached(f"w:{ref}:{q.casefold()}", load)
+
+
+# ───────────────────────── відстеження посилки ─────────────────────────
+
+TRACK_TTL = 5 * 60            # посилка в дорозі: оновлюємо не частіше, ніж раз на 5 хвилин
+TRACK_TTL_DONE = 6 * 60 * 60  # отримана: статус уже не зміниться
+DELIVERED_CODES = {"9", "10", "11"}
+ARRIVED_CODES = {"7", "8"}
+PROBLEM_CODES = {"2", "3", "102", "103", "105"}
+
+
+def _state(code):
+    """Група статусу — лише для кольору позначки; текст статусу береться з відповіді Нової пошти."""
+    if code in DELIVERED_CODES:
+        return "delivered"
+    if code in ARRIVED_CODES:
+        return "arrived"
+    if code in PROBLEM_CODES:
+        return "problem"
+    return "transit"
+
+
+def track(ttn):
+    """Статус посилки за ТТН: {"number", "status", "code", "state", "warehouse"} або None. Кидає NovaPoshtaError."""
+    ttn = "".join(ch for ch in str(ttn or "") if ch.isdigit())
+    if len(ttn) != 14 or not enabled():
+        return None
+    key = f"t:{ttn}"
+    cache_key = "np:" + hashlib.md5(key.encode()).hexdigest()
+    hit = cache.get(cache_key)
+    if hit is not None:
+        return hit
+    data = _call("TrackingDocument", "getStatusDocuments", {"Documents": [{"DocumentNumber": ttn}]})
+    item = data[0] if data and isinstance(data[0], dict) else {}
+    if not item.get("Status"):
+        return None
+    code = str(item.get("StatusCode") or "")
+    result = {"number": ttn, "status": str(item["Status"])[:200], "code": code, "state": _state(code),
+              "warehouse": str(item.get("WarehouseRecipient") or "")[:200]}
+    cache.set(cache_key, result, TRACK_TTL_DONE if code in DELIVERED_CODES else TRACK_TTL)
+    return result
+
+
+def tracking_for(order):
+    """Для сторінки замовлення: статус або None. Збій Нової пошти не ламає сторінку."""
+    if not order.ttn or order.status == order.Status.CANCELED:
+        return None
+    try:
+        return track(order.ttn)
+    except NovaPoshtaError:
+        return None

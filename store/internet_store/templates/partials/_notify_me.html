@@ -1,0 +1,18 @@
+<details class="notify"{% if not product.in_stock %} open{% endif %}>
+  <summary>🔔 Повідомити, коли з'явиться</summary>
+  <form method="post" action="{% url 'stock_subscribe' %}" class="notify-form">{% csrf_token %}
+    <input type="hidden" name="product" value="{{ product.pk }}">
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px">
+    <label>Що саме чекаєте
+      <select name="variant">
+        <option value="">Будь-який варіант</option>
+        {% for v in sold_out_variants %}<option value="{{ v.pk }}">{{ v.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Ваш email
+      <input type="email" name="email" required maxlength="150" placeholder="you@example.com" autocomplete="email" value="{{ user.email }}">
+    </label>
+    <button class="add" type="submit">Повідомити мене</button>
+  </form>
+</details>

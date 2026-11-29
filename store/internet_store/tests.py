@@ -186,7 +186,7 @@ class AccountTests(TestCase):
         call_command("seed_shop", verbosity=0)
 
     def register(self, email="Anna@Example.com", pw="Str0ng-pass-91"):
-        return register_and_verify(self.client, first_name="Анна", email=email, phone="+380501112233",
+        return register_and_verify(self.client, last_name="Коваль", first_name="Анна", patronymic="Іванівна", email=email, phone="+380501112233",
                                    password1=pw, password2=pw)
 
     def test_register_logs_in_and_creates_profile(self):
@@ -212,7 +212,7 @@ class AccountTests(TestCase):
     def test_honeypot_creates_nothing(self):
         from django.contrib.auth import get_user_model
         self.client.post(reverse("register"), {
-            "first_name": "Bot", "email": "bot@example.com", "password1": "Str0ng-pass-91",
+            "first_name": "Bot", "last_name": "Bot", "email": "bot@example.com", "password1": "Str0ng-pass-91",
             "password2": "Str0ng-pass-91", "website": "http://spam"})
         self.assertFalse(get_user_model().objects.filter(email="bot@example.com").exists())
 
@@ -741,7 +741,7 @@ class FavoriteTests(TestCase):
         # реєстрація теж зливає
         c = self.client_class()
         self.toggle(c, self.p2)
-        register_and_verify(c, first_name="Н", email="new@example.com",
+        register_and_verify(c, last_name="Н", first_name="Н", email="new@example.com",
                             password1="Str0ng-pass-91", password2="Str0ng-pass-91")
         self.assertEqual(Favorite.objects.filter(user__email="new@example.com", product=self.p2).count(), 1)
 
@@ -1720,7 +1720,7 @@ class TelegramForumTests(TestCase):
 
 
 class EmailVerificationTests(TestCase):
-    DATA = {"first_name": "Анна", "email": "Anna@Example.com", "phone": "+380501112233",
+    DATA = {"last_name": "Коваль", "first_name": "Анна", "patronymic": "Іванівна", "email": "Anna@Example.com", "phone": "+380501112233",
             "password1": "Str0ng-pass-91", "password2": "Str0ng-pass-91"}
 
     def setUp(self):
@@ -2055,3 +2055,388 @@ class CatalogFilterTests(TestCase):
         self.assertEqual(self.names(q="кепки"), ["Кепка"])
         self.assertEqual(self.names(q="42"), ["Кросівки Біг", "Сандалі Літо"])  # за розміром
         self.assertEqual(self.names(q="шапка"), [])
+
+
+class FullNameTests(TestCase):
+    DATA = {"last_name": "Коваль", "first_name": "Анна", "patronymic": "Іванівна", "email": "anna@example.com",
+            "phone": "+380501112233", "password1": "Str0ng-pass-91", "password2": "Str0ng-pass-91"}
+
+    def make_user(self, **extra):
+        register_and_verify(self.client, **{**self.DATA, **extra})
+        from django.contrib.auth import get_user_model
+        return get_user_model().objects.get(email=extra.get("email", self.DATA["email"]))
+
+    def test_registration_stores_last_name_and_patronymic(self):
+        user = self.make_user()
+        self.assertEqual((user.last_name, user.first_name, user.profile.patronymic), ("Коваль", "Анна", "Іванівна"))
+        from .models import full_name
+        self.assertEqual(full_name(user), "Коваль Анна Іванівна")
+
+    def test_patronymic_is_optional_last_name_is_required(self):
+        user = self.make_user(patronymic="")
+        self.assertEqual(user.profile.patronymic, "")
+        self.client.logout()
+        data = {**self.DATA, "email": "x@example.com", "last_name": ""}
+        r = self.client.post(reverse("register"), data)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("last_name", r.context["form"].errors)
+
+    def test_names_reject_digits_and_markup_but_accept_apostrophe_and_hyphen(self):
+        for bad in ("Ковал3ь", "<b>Коваль</b>", "Коваль!", "'"):
+            r = self.client.post(reverse("register"), {**self.DATA, "last_name": bad})
+            self.assertEqual(r.status_code, 200, bad)
+            self.assertIn("last_name", r.context["form"].errors, bad)
+        for good in ("Коваль-Петренко", "Мельник", "О'Коннор", "Гузь  Іванна"):
+            self.client.logout()
+            r = self.client.post(reverse("register"), {**self.DATA, "last_name": good,
+                                                       "email": f"{abs(hash(good))}@example.com"})
+            self.assertEqual(r.status_code, 302, good)
+
+    def test_profile_shows_and_saves_patronymic(self):
+        user = self.make_user()
+        r = self.client.get(reverse("account"))
+        self.assertContains(r, 'value="Іванівна"')
+        r = self.client.post(reverse("account"), {
+            "last_name": "Шевченко", "first_name": "Анна", "patronymic": "Петрівна", "email": "anna@example.com",
+            "phone": "", "city": "", "address": ""})
+        self.assertRedirects(r, reverse("account"))
+        user.refresh_from_db()
+        user.profile.refresh_from_db()
+        self.assertEqual((user.last_name, user.profile.patronymic), ("Шевченко", "Петрівна"))
+
+    def test_checkout_prefills_full_name(self):
+        call_command("seed_shop", verbosity=0)
+        self.make_user()
+        product = Product.objects.filter(variants__isnull=True).first()
+        self.client.post(reverse("cart_add", args=[product.pk]), {"quantity": 1})
+        r = self.client.get(reverse("checkout"))
+        self.assertEqual(r.context["form"].initial["name"], "Коваль Анна Іванівна")
+        self.assertContains(r, "Прізвище Ім&#x27;я По батькові")
+
+    def test_admin_profile_inline_has_patronymic(self):
+        from django.contrib.auth import get_user_model
+        user = self.make_user()
+        self.client.force_login(get_user_model().objects.create_superuser("root", "r@example.com", "Root-pass-12345"))
+        self.assertContains(self.client.get(f"/admin/auth/user/{user.pk}/change/"), "По батькові")
+
+
+NP = dict(NOVA_POSHTA_API_KEY="test-key")
+
+
+class TrackingTests(TestCase):
+    TTN = "20450123456789"
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        from django.core.cache import cache
+        cache.clear()
+        self.user = get_user_model().objects.create_user("t@example.com", "t@example.com", "Track-pass-12345")
+        self.order = Order.objects.create(user=self.user, name="Коваль Анна", phone="+380501112233", email="t@example.com",
+                                          city="Київ", address="НП 1", ttn=self.TTN, status=Order.Status.SHIPPED)
+        self.client.force_login(self.user)
+
+    def np_response(self, status="Прямує до міста Київ", code="5", **extra):
+        return [{"Number": self.TTN, "Status": status, "StatusCode": code, **extra}]
+
+    def page(self):
+        return self.client.get(reverse("account_order", args=[self.order.pk]))
+
+    @override_settings(**NP)
+    def test_status_shown_on_order_page(self):
+        from unittest import mock
+        with mock.patch("internet_store.novaposhta._call", return_value=self.np_response(WarehouseRecipient="Відділення №5")) as m:
+            r = self.page()
+        self.assertContains(r, self.TTN)
+        self.assertContains(r, "Прямує до міста Київ")
+        self.assertContains(r, "Відділення №5")
+        self.assertContains(r, f"cargo_number={self.TTN}")
+        self.assertEqual(m.call_args.args[:2], ("TrackingDocument", "getStatusDocuments"))
+        self.assertEqual(m.call_args.args[2], {"Documents": [{"DocumentNumber": self.TTN}]})
+
+    @override_settings(**NP)
+    def test_status_is_cached(self):
+        from unittest import mock
+        with mock.patch("internet_store.novaposhta._call", return_value=self.np_response()) as m:
+            self.page()
+            self.page()
+        self.assertEqual(m.call_count, 1)
+
+    @override_settings(**NP)
+    def test_delivered_state_class(self):
+        from unittest import mock
+        with mock.patch("internet_store.novaposhta._call", return_value=self.np_response("Відправлення отримано", "9")):
+            self.assertContains(self.page(), "trk-delivered")
+
+    @override_settings(**NP)
+    def test_api_failure_still_shows_ttn_and_link(self):
+        from unittest import mock
+
+        from .novaposhta import NovaPoshtaError
+        with mock.patch("internet_store.novaposhta._call", side_effect=NovaPoshtaError("down")):
+            r = self.page()
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, self.TTN)
+        self.assertNotContains(r, "badge-st trk-")
+
+    def test_without_api_key_no_request_is_made(self):
+        from unittest import mock
+        with mock.patch("internet_store.novaposhta._call") as m:
+            r = self.page()
+        self.assertFalse(m.called)
+        self.assertContains(r, self.TTN)  # номер і посилання на сайт Нової пошти є завжди
+
+    @override_settings(**NP)
+    def test_no_ttn_no_block_and_no_request(self):
+        from unittest import mock
+        self.order.ttn = ""
+        self.order.save()
+        with mock.patch("internet_store.novaposhta._call") as m:
+            self.assertNotContains(self.page(), "Відстеження посилки")
+        self.assertFalse(m.called)
+
+    def test_orders_list_shows_ttn(self):
+        self.assertContains(self.client.get(reverse("account_orders")), f"ТТН {self.TTN}")
+
+    def test_ttn_validation(self):
+        from django.core.exceptions import ValidationError
+        for bad in ("123", "2045012345678a", "20450123456789 "):
+            self.order.ttn = bad
+            with self.assertRaises(ValidationError, msg=bad):
+                self.order.full_clean()
+        self.order.ttn = self.TTN
+        self.order.full_clean()
+
+    def test_admin_email_when_ttn_is_set_not_when_unchanged(self):
+        from django.contrib.auth import get_user_model
+        from django.core import mail
+        admin_user = get_user_model().objects.create_superuser("root", "r@example.com", "Root-pass-12345")
+        self.client.force_login(admin_user)
+        self.order.ttn = ""
+        self.order.save()
+        url = f"/admin/internet_store/order/{self.order.pk}/change/"
+        data = {"name": self.order.name, "phone": self.order.phone, "email": self.order.email, "city": "Київ",
+                "address": "НП 1", "comment": "", "ttn": self.TTN, "status": "shipped", "payment_method": "cod",
+                "payment_status": "unpaid", "total": "0", "user": self.user.pk,
+                "items-TOTAL_FORMS": "0", "items-INITIAL_FORMS": "0", "payments-TOTAL_FORMS": "0",
+                "payments-INITIAL_FORMS": "0"}
+        mail.outbox.clear()
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.client.post(url, data)
+        self.assertEqual(r.status_code, 302, getattr(r, "context", None) and r.context["adminform"].form.errors)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn(self.TTN, mail.outbox[0].body)
+        self.assertEqual(mail.outbox[0].to, ["t@example.com"])
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(url, data)
+        self.assertEqual(len(mail.outbox), 1)  # ТТН не змінювали — другого листа немає
+
+
+@override_settings(STOCK_NOTIFY_ASYNC=False, SITE_URL="https://shop.example")
+class StockAlertTests(TestCase):
+    def setUp(self):
+        from django.core import mail
+
+        from .models import Category, OrderItem
+        self.OrderItem = OrderItem
+        self.mail = mail
+        cat = Category.objects.create(name="Взуття", slug="shoes")
+        self.p = Product.objects.create(category=cat, name="Кросівки Біг", slug="run", price=Decimal("1000"))
+        self.v42 = ProductVariant.objects.create(product=self.p, size="42", color_name="Чорний", stock=0)
+        self.v43 = ProductVariant.objects.create(product=self.p, size="43", color_name="Чорний", stock=0)
+        self.in_stock = ProductVariant.objects.create(product=self.p, size="44", color_name="Чорний", stock=5)
+
+    def subscribe(self, email="buyer@example.com", variant="", **extra):
+        return self.client.post(reverse("stock_subscribe"), {
+            "product": self.p.pk, "variant": variant, "email": email, "next": self.p.get_absolute_url(), **extra},
+            follow=True)
+
+    def restock(self, variant, stock=3):
+        variant.stock = stock
+        with self.captureOnCommitCallbacks(execute=True):
+            variant.save()
+
+    def test_product_page_offers_subscription_for_sold_out_variants(self):
+        r = self.client.get(self.p.get_absolute_url())
+        self.assertContains(r, "Повідомити, коли з'явиться")
+        self.assertContains(r, f'<option value="{self.v42.pk}">42 / Чорний</option>')
+        block = r.content.decode().split('<details class="notify"')[1].split("</details>")[0]
+        self.assertNotIn(f'value="{self.in_stock.pk}"', block)  # у списку лише розпродані варіанти
+
+    def test_no_form_when_everything_in_stock(self):
+        ProductVariant.objects.filter(stock=0).update(stock=1)
+        self.assertNotContains(self.client.get(self.p.get_absolute_url()), "Повідомити, коли")
+
+    def test_specific_variant_gets_email_on_restock_only_once(self):
+        r = self.subscribe(variant=self.v42.pk)
+        self.assertContains(r, "Напишемо на buyer@example.com")
+        self.restock(self.v43)  # інший варіант — листа немає
+        self.assertEqual(self.mail.outbox, [])
+        self.restock(self.v42)
+        self.assertEqual(len(self.mail.outbox), 1)
+        msg = self.mail.outbox[0]
+        self.assertEqual(msg.to, ["buyer@example.com"])
+        self.assertIn("Кросівки Біг (42 / Чорний)", msg.subject)
+        self.assertIn("https://shop.example/product/run/", msg.body)
+        self.assertIn("/stock/unsubscribe/", msg.body)
+        self.v42.stock = 0
+        self.v42.save()
+        self.restock(self.v42)  # зник і з'явився знову: другого листа немає, підписка одноразова
+        self.assertEqual(len(self.mail.outbox), 1)
+
+    def test_any_variant_subscription(self):
+        self.subscribe()
+        self.restock(self.v43)
+        self.assertEqual(len(self.mail.outbox), 1)
+        self.assertIn("43", self.mail.outbox[0].subject)
+
+    def test_no_duplicate_subscription_and_same_message(self):
+        self.subscribe(variant=self.v42.pk)
+        r = self.subscribe(variant=self.v42.pk)
+        self.assertContains(r, "Напишемо на")  # відповідь однакова: не видаємо, чи email уже був
+        self.restock(self.v42)
+        self.assertEqual(len(self.mail.outbox), 1)
+
+    def test_in_stock_variant_is_rejected(self):
+        r = self.subscribe(variant=self.in_stock.pk)
+        self.assertContains(r, "уже є в наявності")
+        from .models import StockSubscription
+        self.assertFalse(StockSubscription.objects.exists())
+
+    def test_bad_input_creates_nothing(self):
+        from .models import StockSubscription
+        self.assertContains(self.subscribe(email="not-an-email"), "коректний email")
+        self.subscribe(variant="999999")
+        self.subscribe(website="spam")
+        self.client.post(reverse("stock_subscribe"), {"product": "abc", "email": "a@example.com"})
+        self.assertFalse(StockSubscription.objects.exists())
+
+    def test_rate_limit_per_session_and_cap_per_email(self):
+        from .models import StockSubscription
+        for n in range(12):
+            self.subscribe(email=f"u{n}@example.com", variant=self.v42.pk)
+        self.assertEqual(StockSubscription.objects.count(), 10)
+
+    def test_unsubscribe_link_requires_confirmation_and_valid_token(self):
+        from . import stock_alerts
+        from .models import StockSubscription
+        self.subscribe(variant=self.v42.pk)
+        sub = StockSubscription.objects.get()
+        url = reverse("stock_unsubscribe", args=[stock_alerts.token(sub)])
+        self.assertContains(self.client.get(url), "Відписатися")
+        self.assertTrue(StockSubscription.objects.exists())  # GET нічого не видаляє
+        self.assertContains(self.client.post(url), "більше не надсилатимемо")
+        self.assertFalse(StockSubscription.objects.exists())
+        self.assertContains(self.client.get(reverse("stock_unsubscribe", args=["bad-token"])), "не знайдено")
+        self.restock(self.v42)
+        self.assertEqual(self.mail.outbox, [])
+
+    def test_cancelled_order_restock_triggers_email(self):
+        self.subscribe(variant=self.v42.pk)
+        order = Order.objects.create(name="X", phone="1", city="c", address="a")
+        self.OrderItem.objects.create(order=order, product=self.p, variant=self.v42, product_name="Кросівки", price=1, quantity=1)
+        with self.captureOnCommitCallbacks(execute=True):
+            order.status = Order.Status.CANCELED
+            order.save()
+        self.assertEqual(len(self.mail.outbox), 1)
+
+    def test_mail_failure_keeps_subscription_for_next_time(self):
+        from unittest import mock
+
+        from .models import StockSubscription
+        self.subscribe(variant=self.v42.pk)
+        with mock.patch("internet_store.stock_alerts.send_mail", side_effect=OSError("smtp down")):
+            self.restock(self.v42)
+        self.assertIsNone(StockSubscription.objects.get().notified_at)
+
+    def test_inactive_product_sends_nothing(self):
+        self.subscribe(variant=self.v42.pk)
+        self.p.is_active = False
+        self.p.save()
+        self.restock(self.v42)
+        self.assertEqual(self.mail.outbox, [])
+
+    def test_admin_lists_subscriptions(self):
+        from django.contrib.auth import get_user_model
+        self.subscribe(variant=self.v42.pk)
+        self.client.force_login(get_user_model().objects.create_superuser("root", "r@example.com", "Root-pass-12345"))
+        self.assertContains(self.client.get("/admin/internet_store/stocksubscription/"), "buyer@example.com")
+
+
+class RecommendationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Category
+        cls.cat = Category.objects.create(name="Одяг", slug="clothes")
+        cls.other = Category.objects.create(name="Дім", slug="home")
+
+        def make(name, price, cat=None, **kw):
+            return Product.objects.create(category=cat or cls.cat, name=name, slug=f"s{Product.objects.count()}",
+                                          price=Decimal(price), **kw)
+        cls.main = make("Куртка", "2000")
+        cls.hat = make("Шапка", "300")
+        cls.gloves = make("Рукавички", "400")
+        cls.scarf = make("Шарф", "500")
+        cls.cheap_t = make("Футболка", "1900")
+        cls.mug = make("Кружка", "150", cat=cls.other)
+        cls.hidden = make("Прихований", "350", is_active=False)
+
+    def order(self, *products, status="new"):
+        from .models import OrderItem
+        o = Order.objects.create(name="X", phone="1", city="c", address="a", status=status)
+        for p in products:
+            OrderItem.objects.create(order=o, product=p, product_name=p.name, price=p.price, quantity=1)
+        return o
+
+    def together(self, product=None):
+        from . import recommendations
+        return [p.name for p in recommendations.bought_together(product or self.main)]
+
+    def test_bought_together_ranks_by_frequency(self):
+        self.order(self.main, self.hat, self.gloves)
+        self.order(self.main, self.hat)
+        self.order(self.main, self.hat, self.mug)
+        self.order(self.gloves, self.scarf)  # без куртки: не враховується
+        self.assertEqual(self.together(), ["Шапка", "Кружка", "Рукавички"])  # при рівній частоті — новіший товар
+
+    def test_cancelled_orders_inactive_and_sold_out_are_skipped(self):
+        self.order(self.main, self.hat, status="canceled")
+        self.order(self.main, self.hidden)
+        self.order(self.main, self.gloves)
+        ProductVariant.objects.create(product=self.gloves, size="M", stock=0)  # усе розпродано
+        self.assertEqual(self.together(), [])
+
+    def test_no_orders_no_block(self):
+        self.assertEqual(self.together(), [])
+        r = self.client.get(self.main.get_absolute_url())
+        self.assertNotContains(r, "З цим товаром купують")
+
+    def test_similar_sorted_by_price_closeness_same_category_in_stock(self):
+        from . import recommendations
+        names = [p.name for p in recommendations.similar(self.main)]
+        self.assertEqual(names, ["Футболка", "Шарф", "Рукавички", "Шапка"])  # без кружки (інша категорія) і прихованого
+        ProductVariant.objects.create(product=self.cheap_t, size="M", stock=0)
+        self.assertNotIn("Футболка", [p.name for p in recommendations.similar(self.main)])
+
+    def test_similar_excludes_items_already_in_together_block(self):
+        from . import recommendations
+        names = [p.name for p in recommendations.similar(self.main, exclude_ids=[self.cheap_t.pk])]
+        self.assertNotIn("Футболка", names)
+
+    def test_similar_borrows_from_sibling_categories(self):
+        from .models import Category
+        parent = Category.objects.create(name="Розділ", slug="parent")
+        a = Category.objects.create(name="А", slug="a", parent=parent)
+        b = Category.objects.create(name="Б", slug="b", parent=parent)
+        main = Product.objects.create(category=a, name="Головний", slug="m1", price=Decimal("100"))
+        Product.objects.create(category=b, name="Сусід", slug="m2", price=Decimal("120"))
+        from . import recommendations
+        self.assertEqual([p.name for p in recommendations.similar(main)], ["Сусід"])
+
+    def test_product_page_renders_both_blocks(self):
+        self.order(self.main, self.mug)
+        r = self.client.get(self.main.get_absolute_url())
+        self.assertContains(r, "З цим товаром купують")
+        self.assertContains(r, "Кружка")
+        self.assertContains(r, "Схожі товари")
+        self.assertEqual([p.name for p in r.context["bought_together"]], ["Кружка"])
+        self.assertNotIn(self.main, list(r.context["related"]))

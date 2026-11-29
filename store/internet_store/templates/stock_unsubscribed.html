@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Відписка — {{ SHOP.name }}{% endblock %}
+{% block content %}
+<div class="auth-card">
+  {% if done %}
+  <h1>Готово</h1>
+  <p class="muted">Ми більше не надсилатимемо вам листів про наявність цього товару.</p>
+  {% elif sub %}
+  <h1>Відписатися?</h1>
+  <p class="muted">Товар «{{ sub.product.name }}»{% if sub.variant %} ({{ sub.variant.label }}){% endif %}: більше не повідомляти на {{ sub.email }}.</p>
+  <form method="post">{% csrf_token %}<button class="add" type="submit">Відписатися</button></form>
+  {% else %}
+  <h1>Підписку не знайдено</h1>
+  <p class="muted">Можливо, ви вже відписалися або лист уже надіслано.</p>
+  {% endif %}
+  <p><a class="back" href="{% url 'catalog' %}">До каталогу</a></p>
+</div>
+{% endblock %}

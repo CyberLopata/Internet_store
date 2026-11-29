@@ -1,12 +1,14 @@
 from django import forms
 from django.contrib import admin
+from django.db import transaction
 from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin
 from django.db.models import Max
 from django.utils.html import format_html
 
 from .variants import MAX_COMBINATIONS, combinations, create_variants, parse_list
-from .models import Category, ChatMessage, Favorite, ChatThread, Order, OrderItem, Payment, Product, ProductImage, ProductVariant, Profile, PromoCode, Review, ReviewPhoto, validate_image_size
+from . import order_emails
+from .models import Category, ChatMessage, Favorite, ChatThread, Order, OrderItem, Payment, Product, ProductImage, ProductVariant, Profile, PromoCode, Review, ReviewPhoto, StockSubscription, validate_image_size
 
 User = get_user_model()
 
@@ -188,14 +190,28 @@ class PaymentAdmin(admin.ModelAdmin):
 
 @admin.register(Order)
 class OrderAdmin(admin.ModelAdmin):
-    list_display = ("id", "name", "phone", "city", "address", "user", "total", "status", "payment_method",
+    list_display = ("id", "name", "phone", "city", "address", "user", "total", "ttn", "status", "payment_method",
                     "payment_status", "created")
     list_filter = ("status", "payment_method", "payment_status", "created")
     readonly_fields = ("paid_at", "promo_code", "discount")
     list_editable = ("status",)
-    search_fields = ("name", "phone", "email", "user__email")
+    search_fields = ("name", "phone", "email", "user__email", "ttn")
     raw_id_fields = ("user",)
     inlines = [OrderItemInline, PaymentInline]
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if "ttn" in form.changed_data and obj.ttn:  # продавець вніс ТТН — повідомляємо покупця
+            transaction.on_commit(lambda: order_emails.ttn_assigned(obj.pk))
+
+
+@admin.register(StockSubscription)
+class StockSubscriptionAdmin(admin.ModelAdmin):
+    list_display = ("email", "product", "variant", "created", "notified_at")
+    list_filter = (("notified_at", admin.EmptyFieldListFilter), "created")
+    search_fields = ("email", "product__name")
+    raw_id_fields = ("product", "variant", "user")
+    date_hierarchy = "created"
 
 
 @admin.register(PromoCode)

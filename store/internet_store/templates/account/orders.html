@@ -8,7 +8,7 @@
     <h2>Мої замовлення</h2>
     {% for o in orders %}
     <a class="ord" href="{% url 'account_order' o.pk %}">
-      <span><span class="num">Замовлення №{{ o.pk }}</span><br><span class="muted">{{ o.created|date:"d.m.Y H:i" }} · позицій: {{ o.items.all|length }}</span></span>
+      <span><span class="num">Замовлення №{{ o.pk }}</span><br><span class="muted">{{ o.created|date:"d.m.Y H:i" }} · позицій: {{ o.items.all|length }}{% if o.ttn %} · ТТН {{ o.ttn }}{% endif %}</span></span>
       <span class="badge-st st-{{ o.status }}">{{ o.get_status_display }}</span>
       <span class="sum">{{ o.total|floatformat:"0g" }} ₴</span>
     </a>

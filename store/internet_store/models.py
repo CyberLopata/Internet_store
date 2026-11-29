@@ -4,7 +4,8 @@ from decimal import Decimal
 from io import BytesIO
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.validators import RegexValidator
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.db import models
@@ -345,12 +346,16 @@ class Order(models.Model):
         settings.AUTH_USER_MODEL, verbose_name="Покупець", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="orders",
     )
-    name = models.CharField("Ім'я", max_length=120)
+    name = models.CharField("Отримувач (ПІБ)", max_length=120)
     phone = models.CharField("Телефон", max_length=32)
     email = models.EmailField("Email", blank=True)
     city = models.CharField("Місто", max_length=120)
     address = models.CharField("Адреса / відділення", max_length=255)
     comment = models.TextField("Коментар", blank=True)
+    ttn = models.CharField(
+        "ТТН Нової пошти", max_length=14, blank=True, validators=[RegexValidator(r"^\d{14}$", "ТТН — це 14 цифр без пробілів.")],
+        help_text="Номер експрес-накладної: покупець побачить його й статус посилки в особистому кабінеті, "
+                  "а на email прийде лист.")
     status = models.CharField("Статус", max_length=12, choices=Status.choices, default=Status.NEW)
     total = models.DecimalField("Сума до сплати", max_digits=12, decimal_places=2, default=Decimal("0"))
     promo = models.ForeignKey(
@@ -388,13 +393,23 @@ class Order(models.Model):
         """Покупець може сам скасувати лише нове й неоплачене замовлення (оплачене потребує повернення коштів)."""
         return self.status == self.Status.NEW and self.payment_status != self.PaymentStatus.PAID
 
+    @property
+    def tracking_url(self):
+        return f"https://novaposhta.ua/tracking/?cargo_number={self.ttn}" if self.ttn else ""
+
     def save(self, *args, **kwargs):
         prev = Order.objects.filter(pk=self.pk).values_list("status", flat=True).first() if self.pk else None
         super().save(*args, **kwargs)
         if prev and prev != self.Status.CANCELED and self.status == self.Status.CANCELED:
             # скасування замовлення повертає товар на склад
+            restocked = []
             for item in self.items.exclude(variant__isnull=True):
+                if not ProductVariant.objects.filter(pk=item.variant_id, stock__gt=0, is_active=True).exists():
+                    restocked.append(item.variant_id)
                 ProductVariant.objects.filter(pk=item.variant_id).update(stock=models.F("stock") + item.quantity)
+            if restocked:
+                from . import stock_alerts
+                stock_alerts.schedule(restocked)
 
 
 class Payment(models.Model):
@@ -440,6 +455,29 @@ class OrderItem(models.Model):
         return f"{self.product_name} ({self.variant_label})" if self.variant_label else self.product_name
 
 
+class StockSubscription(models.Model):
+    """Підписка «Повідомити про наявність»: покупець залишив email на варіант (або будь-який варіант) товару."""
+
+    product = models.ForeignKey(Product, verbose_name="Товар", on_delete=models.CASCADE, related_name="stock_subscriptions")
+    variant = models.ForeignKey(
+        "ProductVariant", verbose_name="Варіант", null=True, blank=True, on_delete=models.CASCADE,
+        related_name="stock_subscriptions", help_text="Порожньо — будь-який варіант товару.")
+    email = models.EmailField("Email")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="Покупець", null=True, blank=True, on_delete=models.SET_NULL)
+    created = models.DateTimeField("Створено", auto_now_add=True)
+    notified_at = models.DateTimeField("Повідомлено", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created"]
+        verbose_name = "Підписка на наявність"
+        verbose_name_plural = "Підписки на наявність"
+        indexes = [models.Index(fields=["notified_at", "product"])]
+
+    def __str__(self):
+        return f"{self.email} → {self.product}" + (f" ({self.variant})" if self.variant_id else "")
+
+
 class Profile(models.Model):
     """Додаткові дані покупця: телефон і адреса доставки за замовчуванням."""
 
@@ -449,6 +487,7 @@ class Profile(models.Model):
     phone = models.CharField("Телефон", max_length=32, blank=True)
     city = models.CharField("Місто", max_length=120, blank=True)
     address = models.CharField("Адреса / відділення", max_length=255, blank=True)
+    patronymic = models.CharField("По батькові", max_length=150, blank=True)
 
     class Meta:
         verbose_name = "Профіль покупця"
@@ -469,6 +508,8 @@ class PendingRegistration(models.Model):
 
     email = models.EmailField("Email", unique=True)
     first_name = models.CharField("Ім'я", max_length=150)
+    last_name = models.CharField("Прізвище", max_length=150, blank=True)
+    patronymic = models.CharField("По батькові", max_length=150, blank=True)
     phone = models.CharField("Телефон", max_length=32, blank=True)
     password_hash = models.CharField(max_length=256)
     code_hash = models.CharField(max_length=64, blank=True)
@@ -483,6 +524,15 @@ class PendingRegistration(models.Model):
 
     def __str__(self):
         return self.email
+
+
+def full_name(user):
+    """ПІБ у порядку «Прізвище Ім'я По батькові» (так його приймає Нова пошта)."""
+    try:
+        patronymic = user.profile.patronymic
+    except ObjectDoesNotExist:
+        patronymic = ""
+    return " ".join(x.strip() for x in (user.last_name, user.first_name, patronymic) if x and x.strip())
 
 
 def get_profile(user):
@@ -529,11 +579,22 @@ class ProductVariant(models.Model):
     def effective_price(self):
         return self.price if self.price is not None else self.product.price
 
+    @property
+    def available(self):
+        return self.is_active and self.stock > 0
+
     def save(self, *args, **kwargs):
         if not self.color_hex and self.color_name:
             from .colors import hex_for_name
             self.color_hex = hex_for_name(self.color_name)
+        was_available = False
+        if self.pk:
+            prev = ProductVariant.objects.filter(pk=self.pk).values_list("stock", "is_active").first()
+            was_available = bool(prev and prev[1] and prev[0] > 0)
         super().save(*args, **kwargs)
+        if self.available and not was_available:  # з'явився на складі (або щойно створений із залишком)
+            from . import stock_alerts
+            stock_alerts.schedule([self.pk])
 
     def clean(self):
         if not self.size.strip() and not self.color_name.strip():

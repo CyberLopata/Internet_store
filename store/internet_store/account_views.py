@@ -12,7 +12,7 @@ from django.urls import reverse_lazy
 from django.views.decorators.http import require_POST
 from django.utils.http import url_has_allowed_host_and_scheme
 
-from . import email_verification
+from . import email_verification, novaposhta
 from .account_forms import LoginForm, ProfileForm, RegisterForm
 from .models import Order, PendingRegistration
 
@@ -40,7 +40,8 @@ def register(request):
             return redirect("index")
         d = form.cleaned_data
         try:
-            pending, note = email_verification.start(d["email"], d["first_name"], d["phone"], form.password_hash())
+            pending, note = email_verification.start(d["email"], d["first_name"], d["last_name"], d["patronymic"], d["phone"],
+                                                     form.password_hash())
         except email_verification.VerificationError as e:
             form.add_error("email", str(e))
         else:
@@ -127,7 +128,8 @@ def orders(request):
 @login_required
 def order_detail(request, pk):
     order = get_object_or_404(Order.objects.prefetch_related("items"), pk=pk, user=request.user)  # лише власні
-    return render(request, "account/order_detail.html", {"order": order, "section": "orders"})
+    return render(request, "account/order_detail.html", {
+        "order": order, "tracking": novaposhta.tracking_for(order), "section": "orders"})
 
 
 class PasswordChange(SuccessMessageMixin, PasswordChangeView):
