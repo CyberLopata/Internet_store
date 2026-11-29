@@ -1,10 +1,22 @@
 import json
+import re
+from decimal import Decimal
 
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from .models import Order, Product, ProductImage, ProductVariant, Review, ReviewPhoto
+
+
+def register_and_verify(client, **data):
+    """Повний шлях реєстрації: форма → лист із кодом → введення коду. Повертає відповідь останнього кроку."""
+    from django.core import mail
+    r = client.post(reverse("register"), data)
+    if r.status_code != 302 or not mail.outbox:
+        return r
+    code = re.search(r"\b(\d{6})\b", mail.outbox[-1].body).group(1)
+    return client.post(reverse("register_verify"), {"code": code})
 
 
 class ShopFlowTests(TestCase):
@@ -174,10 +186,8 @@ class AccountTests(TestCase):
         call_command("seed_shop", verbosity=0)
 
     def register(self, email="Anna@Example.com", pw="Str0ng-pass-91"):
-        return self.client.post(reverse("register"), {
-            "first_name": "Анна", "email": email, "phone": "+380501112233",
-            "password1": pw, "password2": pw,
-        })
+        return register_and_verify(self.client, first_name="Анна", email=email, phone="+380501112233",
+                                   password1=pw, password2=pw)
 
     def test_register_logs_in_and_creates_profile(self):
         r = self.register()
@@ -290,6 +300,7 @@ class AccountTests(TestCase):
     def test_password_change_and_reset_email(self):
         from django.core import mail
         self.register()
+        mail.outbox.clear()  # лист із кодом реєстрації не рахуємо
         r = self.client.post(reverse("password_change"), {
             "old_password": "Str0ng-pass-91", "new_password1": "Another-pass-77", "new_password2": "Another-pass-77"})
         self.assertRedirects(r, reverse("account"))
@@ -730,8 +741,8 @@ class FavoriteTests(TestCase):
         # реєстрація теж зливає
         c = self.client_class()
         self.toggle(c, self.p2)
-        c.post(reverse("register"), {"first_name": "Н", "email": "new@example.com",
-                                     "password1": "Str0ng-pass-91", "password2": "Str0ng-pass-91"})
+        register_and_verify(c, first_name="Н", email="new@example.com",
+                            password1="Str0ng-pass-91", password2="Str0ng-pass-91")
         self.assertEqual(Favorite.objects.filter(user__email="new@example.com", product=self.p2).count(), 1)
 
     def test_account_nav_link_and_empty_state_link(self):
@@ -1706,3 +1717,341 @@ class TelegramForumTests(TestCase):
         notifications.send("тест")
         self.assertEqual(self.sent[0][1]["chat_id"], "-100500")
         self.assertNotIn("message_thread_id", self.sent[0][1])
+
+
+class EmailVerificationTests(TestCase):
+    DATA = {"first_name": "Анна", "email": "Anna@Example.com", "phone": "+380501112233",
+            "password1": "Str0ng-pass-91", "password2": "Str0ng-pass-91"}
+
+    def setUp(self):
+        from django.core import mail
+        self.mail = mail
+
+    def start(self, **extra):
+        return self.client.post(reverse("register"), {**self.DATA, **extra})
+
+    def code(self):
+        return re.search(r"\b(\d{6})\b", self.mail.outbox[-1].body).group(1)
+
+    def users(self):
+        from django.contrib.auth import get_user_model
+        return get_user_model().objects.filter(email="anna@example.com")
+
+    def test_register_sends_six_digit_code_and_creates_no_account_yet(self):
+        r = self.start()
+        self.assertRedirects(r, reverse("register_verify"))
+        self.assertEqual(len(self.mail.outbox), 1)
+        self.assertEqual(self.mail.outbox[0].to, ["anna@example.com"])
+        self.assertRegex(self.mail.outbox[0].subject, r"\d{6}")
+        self.assertFalse(self.users().exists())
+        self.assertNotIn("_auth_user_id", self.client.session)
+        from .models import PendingRegistration
+        pending = PendingRegistration.objects.get()
+        self.assertNotIn("Str0ng", pending.password_hash.split("$")[0])  # пароль не у відкритому вигляді
+        self.assertNotIn(self.code(), pending.code_hash)
+
+    def test_correct_code_creates_account_and_logs_in(self):
+        self.start()
+        r = self.client.post(reverse("register_verify"), {"code": self.code()})
+        self.assertRedirects(r, reverse("account"))
+        user = self.users().get()
+        self.assertEqual(user.profile.phone, "+380501112233")
+        self.assertTrue(user.check_password("Str0ng-pass-91"))
+        self.assertEqual(int(self.client.session["_auth_user_id"]), user.pk)
+        from .models import PendingRegistration
+        self.assertFalse(PendingRegistration.objects.exists())
+
+    def test_wrong_code_rejected_and_locked_after_five_attempts(self):
+        self.start()
+        good = self.code()
+        bad = "000000" if good != "000000" else "111111"
+        for _ in range(4):
+            self.assertContains(self.client.post(reverse("register_verify"), {"code": bad}), "Невірний код")
+        self.assertContains(self.client.post(reverse("register_verify"), {"code": bad}), "Надішліть новий код")
+        r = self.client.post(reverse("register_verify"), {"code": good})  # навіть правильний код уже не діє
+        self.assertContains(r, "Забагато невдалих спроб")
+        self.assertFalse(self.users().exists())
+
+    def test_code_expires(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .models import PendingRegistration
+        self.start()
+        PendingRegistration.objects.update(sent_at=timezone.now() - timedelta(minutes=16))
+        r = self.client.post(reverse("register_verify"), {"code": self.code()})
+        self.assertContains(r, "Термін дії коду минув")
+        self.assertFalse(self.users().exists())
+
+    def test_resend_has_cooldown_and_replaces_code(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .models import PendingRegistration
+        self.start()
+        first = self.code()
+        self.client.post(reverse("register_verify"), {"action": "resend"})
+        self.assertEqual(len(self.mail.outbox), 1)  # занадто рано
+        PendingRegistration.objects.update(sent_at=timezone.now() - timedelta(seconds=61))
+        self.client.post(reverse("register_verify"), {"action": "resend"})
+        self.assertEqual(len(self.mail.outbox), 2)
+        second = self.code()
+        if second != first:
+            self.client.post(reverse("register_verify"), {"code": first})
+            self.assertFalse(self.users().exists())  # старий код анульовано
+        self.client.post(reverse("register_verify"), {"code": second})
+        self.assertTrue(self.users().exists())
+
+    def test_verify_page_needs_started_registration(self):
+        self.assertRedirects(self.client.get(reverse("register_verify")), reverse("register"))
+
+    def test_change_email_cancels_pending(self):
+        from .models import PendingRegistration
+        self.start()
+        self.assertRedirects(self.client.post(reverse("register_cancel")), reverse("register"))
+        self.assertFalse(PendingRegistration.objects.exists())
+
+    def test_existing_email_rejected_before_sending(self):
+        from django.contrib.auth import get_user_model
+        get_user_model().objects.create_user("anna@example.com", "anna@example.com", "Some-pass-12345")
+        r = self.start()
+        self.assertContains(r, "уже існує")
+        self.assertEqual(self.mail.outbox, [])
+
+    def test_resubmitting_same_email_does_not_spam(self):
+        self.start()
+        self.start()
+        self.assertEqual(len(self.mail.outbox), 1)  # кулдаун: другий лист не надсилається
+        self.client.post(reverse("register_verify"), {"code": self.code()})
+        self.assertTrue(self.users().exists())
+
+    def test_mail_failure_shows_error_and_keeps_nothing(self):
+        from unittest import mock
+
+        from .models import PendingRegistration
+        with mock.patch("internet_store.email_verification.send_mail", side_effect=OSError("smtp down")):
+            r = self.start()
+        self.assertContains(r, "Не вдалося надіслати лист")
+        self.assertFalse(PendingRegistration.objects.exists())
+
+    def test_next_url_is_kept_through_verification(self):
+        self.client.post(reverse("register"), {**self.DATA, "next": "/cart/"})
+        r = self.client.post(reverse("register_verify"), {"code": self.code()})
+        self.assertRedirects(r, "/cart/", fetch_redirect_response=False)
+
+
+class PromoCodeTests(TestCase):
+    def setUp(self):
+        call_command("seed_shop", verbosity=0)
+        from .models import PromoCode
+        self.PromoCode = PromoCode
+        self.product = Product.objects.filter(variants__isnull=True).first()
+        self.product.price, self.product.old_price = Decimal("500"), None
+        self.product.save()
+        self.client.post(reverse("cart_add", args=[self.product.pk]), {"quantity": 2})  # 1000 ₴
+
+    def promo(self, code="WELCOME10", **kw):
+        kw.setdefault("kind", "percent")
+        kw.setdefault("value", Decimal("10"))
+        return self.PromoCode.objects.create(code=code, **kw)
+
+    def apply(self, code):
+        return self.client.post(reverse("promo_apply"), {"code": code, "next": reverse("cart")}, follow=True)
+
+    def order_data(self, **extra):
+        return {"name": "Іван", "phone": "+380501112233", "email": "i@example.com", "city": "Київ", "address": "НП 1", **extra}
+
+    def test_percent_discount_in_cart_and_order(self):
+        self.promo()
+        r = self.apply(" welcome10 ")  # регістр і пробіли не важливі
+        self.assertContains(r, "WELCOME10")
+        self.assertEqual(r.context["discount"], Decimal("100.00"))
+        self.assertEqual(r.context["total"], Decimal("900.00"))
+        self.client.post(reverse("checkout"), self.order_data())
+        order = Order.objects.get()
+        self.assertEqual((order.discount, order.total, order.promo_code), (Decimal("100.00"), Decimal("900.00"), "WELCOME10"))
+        self.assertEqual(order.promo.used_count, 1)
+
+    def test_fixed_discount_capped_by_cart_total(self):
+        self.promo(kind="fixed", value=Decimal("5000"))
+        r = self.apply("WELCOME10")
+        self.assertEqual(r.context["total"], Decimal("0.00"))
+
+    def test_unknown_expired_inactive_and_minimum(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+        self.assertContains(self.apply("NOPE"), "не існує")
+        self.promo("OLD", ends_at=timezone.now() - timedelta(days=1))
+        self.assertContains(self.apply("OLD"), "недійсний")
+        self.promo("OFF", is_active=False)
+        self.assertContains(self.apply("OFF"), "недійсний")
+        self.promo("BIG", min_order=Decimal("5000"))
+        self.assertContains(self.apply("BIG"), "діє від 5000")
+        self.assertNotIn("promo", self.client.session)
+
+    def test_usage_limit_counts_only_non_canceled_orders(self):
+        promo = self.promo(max_uses=1)
+        self.apply("WELCOME10")
+        self.client.post(reverse("checkout"), self.order_data())
+        order = Order.objects.get()
+        self.client.post(reverse("cart_add", args=[self.product.pk]), {"quantity": 1})
+        self.assertContains(self.apply("WELCOME10"), "максимальну кількість")
+        order.status = Order.Status.CANCELED
+        order.save()
+        self.assertEqual(promo.used_count, 0)
+        self.assertContains(self.apply("WELCOME10"), "застосовано")
+
+    def test_limit_is_rechecked_at_order_time(self):
+        promo = self.promo(max_uses=1)
+        self.apply("WELCOME10")
+        Order.objects.create(name="X", phone="1", city="c", address="a", promo=promo, promo_code="WELCOME10")
+        r = self.client.post(reverse("checkout"), self.order_data(), follow=True)
+        self.assertContains(r, "максимальну кількість")
+        self.assertEqual(Order.objects.count(), 1)  # нове замовлення не створено
+
+    def test_once_per_customer_by_email_and_phone(self):
+        self.promo(once_per_customer=True)
+        self.apply("WELCOME10")
+        self.client.post(reverse("checkout"), self.order_data())
+        self.assertEqual(Order.objects.count(), 1)
+        self.client.post(reverse("cart_add", args=[self.product.pk]), {"quantity": 1})
+        self.apply("WELCOME10")  # гість: перевірка за email/телефоном відбудеться при оформленні
+        r = self.client.post(reverse("checkout"), self.order_data(email="other@example.com", phone="050 111 22 33"), follow=True)
+        self.assertContains(r, "вже використовували")
+        self.assertEqual(Order.objects.count(), 1)
+
+    def test_exclude_sale_items(self):
+        self.promo(exclude_sale=True)
+        self.product.old_price = Decimal("700")
+        self.product.save()
+        self.assertContains(self.apply("WELCOME10"), "не поширюється на SALE")
+
+    def test_remove_code(self):
+        self.promo()
+        self.apply("WELCOME10")
+        self.client.post(reverse("promo_remove"), {"next": reverse("cart")})
+        r = self.client.get(reverse("cart"))
+        self.assertIsNone(r.context["promo"])
+        self.assertEqual(r.context["total"], Decimal("1000"))
+
+    def test_code_invalidated_when_cart_changes(self):
+        self.promo(min_order=Decimal("900"))
+        self.apply("WELCOME10")
+        key = list(self.client.session["cart"])[0]
+        self.client.post(reverse("cart_update", args=[key]), {"quantity": 1})  # 500 < 900
+        r = self.client.get(reverse("cart"))
+        self.assertIsNone(r.context["promo"])
+        self.assertContains(r, "діє від 900")
+
+    @override_settings(**TG)
+    def test_discounted_total_is_what_gets_paid_and_notified(self):
+        from unittest import mock
+        self.promo()
+        self.apply("WELCOME10")
+        sent = []
+        with mock.patch("internet_store.notifications._api_call", side_effect=lambda m, p, token=None, timeout=5: sent.append(p)):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(reverse("checkout"), self.order_data())
+        self.assertIn("WELCOME10", sent[0]["text"])
+        self.assertIn("900", sent[0]["text"])
+
+    def test_admin_lists_promocodes(self):
+        from django.contrib.auth import get_user_model
+        self.promo()
+        self.client.force_login(get_user_model().objects.create_superuser("root", "r@example.com", "Root-pass-12345"))
+        self.assertContains(self.client.get("/admin/internet_store/promocode/"), "WELCOME10")
+
+
+class CatalogFilterTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Category
+        cls.cat = Category.objects.create(name="Взуття", slug="shoes")
+        cls.other = Category.objects.create(name="Одяг", slug="clothes")
+
+        def make(name, price, cat=cls.cat, old=None, variants=()):
+            p = Product.objects.create(category=cat, name=name, slug=f"p{Product.objects.count()}",
+                                       price=Decimal(price), old_price=Decimal(old) if old else None)
+            for size, color, stock in variants:
+                ProductVariant.objects.create(product=p, size=size, color_name=color, stock=stock)
+            return p
+        cls.runner = make("Кросівки Біг", "1000", variants=[("42", "Чорний", 3), ("43", "Білий", 0)])
+        cls.boot = make("Черевики Зима", "3000", old="4000", variants=[("43", "Чорний", 2), ("44", "Коричневий", 5)])
+        cls.sandal = make("Сандалі Літо", "500", variants=[("42", "Білий", 0)])  # усе розпродано
+        cls.cap = make("Кепка", "300", cat=cls.other)  # без варіантів
+
+    def names(self, **params):
+        r = self.client.get(reverse("catalog"), params)
+        self.assertEqual(r.status_code, 200)
+        return sorted(p.name for p in r.context["page"])
+
+    def test_price_range(self):
+        self.assertEqual(self.names(price_min="400", price_max="1500"), ["Кросівки Біг", "Сандалі Літо"])
+        self.assertEqual(self.names(price_min="2000"), ["Черевики Зима"])
+        self.assertEqual(self.names(price_min="1500", price_max="400"), ["Кросівки Біг", "Сандалі Літо"])  # поміняно місцями
+
+    def test_bad_price_is_ignored(self):
+        self.assertEqual(len(self.names(price_min="abc", price_max="-5")), 4)
+
+    def test_size_filter_only_counts_items_in_stock(self):
+        self.assertEqual(self.names(size="42"), ["Кросівки Біг"])  # сандалі 42 розпродано
+        self.assertEqual(self.names(size=["42", "44"]), ["Кросівки Біг", "Черевики Зима"])
+
+    def test_color_filter_case_insensitive(self):
+        self.assertEqual(self.names(color="чорний"), ["Кросівки Біг", "Черевики Зима"])
+        self.assertEqual(self.names(color="БІЛИЙ"), [])  # білі кросівки та сандалі розпродані
+
+    def test_size_and_color_must_match_one_variant(self):
+        self.assertEqual(self.names(size="43", color="Чорний"), ["Черевики Зима"])  # у кросівків 43 — білий і розпродано
+        self.assertEqual(self.names(size="44", color="Чорний"), [])
+
+    def test_in_stock_and_sale(self):
+        self.assertEqual(self.names(in_stock="1"), ["Кепка", "Кросівки Біг", "Черевики Зима"])
+        self.assertEqual(self.names(sale="1"), ["Черевики Зима"])
+        self.assertEqual(self.names(sale="1", in_stock="1", price_max="1000"), [])
+
+    def test_category_and_filters_combine(self):
+        r = self.client.get(reverse("catalog_category", args=["shoes"]), {"price_max": "1000"})
+        self.assertEqual(sorted(p.name for p in r.context["page"]), ["Кросівки Біг", "Сандалі Літо"])
+        self.assertEqual(r.context["title"], "Взуття")
+
+    def test_facets_list_only_available_options(self):
+        r = self.client.get(reverse("catalog_category", args=["shoes"]))
+        facets = r.context["facets"]
+        self.assertEqual(facets["sizes"], ["42", "43", "44"])
+        self.assertEqual([c["name"] for c in facets["colors"]], ["Коричневий", "Чорний"])  # «Білий» розпродано
+        self.assertEqual((facets["price_min"], facets["price_max"]), (Decimal("500"), Decimal("3000")))
+        self.assertContains(r, 'name="size" value="44"')
+
+    def test_sorting(self):
+        def order(sort):
+            r = self.client.get(reverse("catalog"), {"sort": sort})
+            return [p.name for p in r.context["page"]]
+        self.assertEqual(order("price")[0], "Кепка")
+        self.assertEqual(order("-price")[0], "Черевики Зима")
+        self.assertEqual(order("name")[0], "Кепка")
+        self.assertEqual(len(order("hack'; drop")), 4)  # невідоме значення → сортування за замовчуванням
+
+    def test_selected_filters_stay_checked_and_pagination_keeps_them(self):
+        r = self.client.get(reverse("catalog"), {"size": "42", "in_stock": "1"})
+        self.assertContains(r, 'value="42" checked')
+        self.assertContains(r, "Фільтри (2)")
+        self.assertIn("size=42", r.context["querystring"])
+
+    def test_empty_result_offers_reset(self):
+        r = self.client.get(reverse("catalog"), {"price_min": "99999"})
+        self.assertContains(r, "Скинути фільтри")
+
+    def test_filters_work_with_search(self):
+        self.assertEqual(self.names(q="кросівки", size="42"), ["Кросівки Біг"])
+        self.assertEqual(self.names(q="кросівки", size="44"), [])
+
+    def test_search_finds_by_color_and_word_endings(self):
+        self.assertEqual(self.names(q="чорні кросівки"), ["Кросівки Біг"])  # «чорні» → основа «чорн» (колір «Чорний»)
+        self.assertEqual(self.names(q="коричневі черевики"), ["Черевики Зима"])
+        self.assertEqual(self.names(q="кепки"), ["Кепка"])
+        self.assertEqual(self.names(q="42"), ["Кросівки Біг", "Сандалі Літо"])  # за розміром
+        self.assertEqual(self.names(q="шапка"), [])

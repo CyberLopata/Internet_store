@@ -275,6 +275,64 @@ def _drop_review_photo_file(sender, instance, **kwargs):
 
 
 
+class PromoCode(models.Model):
+    """Промокод: відсоткова або фіксована знижка на замовлення."""
+
+    class Kind(models.TextChoices):
+        PERCENT = "percent", "Відсоток, %"
+        FIXED = "fixed", "Фіксована сума, ₴"
+
+    code = models.CharField("Код", max_length=40, unique=True, help_text="Літери й цифри, регістр не важливий. Напр. WELCOME10.")
+    kind = models.CharField("Тип знижки", max_length=8, choices=Kind.choices, default=Kind.PERCENT)
+    value = models.DecimalField("Розмір знижки", max_digits=10, decimal_places=2,
+                                help_text="Для відсотків: 1–100. Для фіксованої: сума в гривнях.")
+    min_order = models.DecimalField("Мінімальна сума замовлення", max_digits=10, decimal_places=2, default=Decimal("0"),
+                                    help_text="0 — без обмежень. Рахується за товарами, до яких застосовується знижка.")
+    exclude_sale = models.BooleanField("Не діє на товари зі старою ціною (SALE)", default=False)
+    once_per_customer = models.BooleanField("Один раз на покупця", default=False,
+                                            help_text="Покупця впізнаємо за акаунтом, email або телефоном.")
+    max_uses = models.PositiveIntegerField("Ліміт використань", null=True, blank=True,
+                                           help_text="Порожньо — без ліміту. Скасовані замовлення не рахуються.")
+    starts_at = models.DateTimeField("Діє з", null=True, blank=True)
+    ends_at = models.DateTimeField("Діє до", null=True, blank=True)
+    is_active = models.BooleanField("Активний", default=True)
+    created = models.DateTimeField("Створено", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created"]
+        verbose_name = "Промокод"
+        verbose_name_plural = "Промокоди"
+
+    def __str__(self):
+        return self.code
+
+    @staticmethod
+    def normalize(code):
+        return re.sub(r"\s+", "", str(code or "")).upper()
+
+    def clean(self):
+        self.code = self.normalize(self.code)
+        if self.value is not None:
+            if self.value <= 0:
+                raise ValidationError({"value": "Знижка має бути більшою за нуль."})
+            if self.kind == self.Kind.PERCENT and self.value > 100:
+                raise ValidationError({"value": "Відсоток не може бути більшим за 100."})
+        if self.starts_at and self.ends_at and self.ends_at <= self.starts_at:
+            raise ValidationError({"ends_at": "Кінець дії має бути пізніше за початок."})
+
+    def save(self, *args, **kwargs):
+        self.code = self.normalize(self.code)
+        super().save(*args, **kwargs)
+
+    @property
+    def used_count(self):
+        return self.orders.exclude(status=Order.Status.CANCELED).count()
+
+    @property
+    def description(self):
+        return f"−{self.value.normalize():f}%" if self.kind == self.Kind.PERCENT else f"−{self.value:.0f} ₴"
+
+
 class Order(models.Model):
     class Status(models.TextChoices):
         NEW = "new", "Нове"
@@ -294,7 +352,11 @@ class Order(models.Model):
     address = models.CharField("Адреса / відділення", max_length=255)
     comment = models.TextField("Коментар", blank=True)
     status = models.CharField("Статус", max_length=12, choices=Status.choices, default=Status.NEW)
-    total = models.DecimalField("Сума", max_digits=12, decimal_places=2, default=Decimal("0"))
+    total = models.DecimalField("Сума до сплати", max_digits=12, decimal_places=2, default=Decimal("0"))
+    promo = models.ForeignKey(
+        "PromoCode", verbose_name="Промокод", null=True, blank=True, on_delete=models.SET_NULL, related_name="orders")
+    promo_code = models.CharField("Код (знімок)", max_length=40, blank=True)
+    discount = models.DecimalField("Знижка", max_digits=12, decimal_places=2, default=Decimal("0"))
     created = models.DateTimeField("Створено", auto_now_add=True)
 
     class PaymentMethod(models.TextChoices):
@@ -400,6 +462,27 @@ class Profile(models.Model):
 def create_profile(sender, instance, created, **kwargs):
     if created:
         Profile.objects.get_or_create(user=instance)
+
+
+class PendingRegistration(models.Model):
+    """Незавершена реєстрація: чекає, поки покупець введе 6-значний код з листа. Акаунт ще не створено."""
+
+    email = models.EmailField("Email", unique=True)
+    first_name = models.CharField("Ім'я", max_length=150)
+    phone = models.CharField("Телефон", max_length=32, blank=True)
+    password_hash = models.CharField(max_length=256)
+    code_hash = models.CharField(max_length=64, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    sends = models.PositiveSmallIntegerField(default=0)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Незавершена реєстрація"
+        verbose_name_plural = "Незавершені реєстрації"
+
+    def __str__(self):
+        return self.email
 
 
 def get_profile(user):

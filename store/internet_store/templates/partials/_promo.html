@@ -1,0 +1,13 @@
+<div class="promo">
+  {% if promo %}
+  <div class="promo-on"><span>🏷 Промокод <b>{{ promo.code }}</b> ({{ promo.description }})</span>
+    <form method="post" action="{% url 'promo_remove' %}">{% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}"><button class="ibtn" type="submit">Прибрати</button></form>
+  </div>
+  {% else %}
+  <form method="post" action="{% url 'promo_apply' %}" class="promo-form">{% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.path }}">
+    <input type="text" name="code" placeholder="Промокод" maxlength="40" autocomplete="off" aria-label="Промокод">
+    <button class="ibtn" type="submit">Застосувати</button>
+  </form>
+  {% endif %}
+</div>

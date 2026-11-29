@@ -417,3 +417,32 @@ a.rate:hover{color:var(--primary)}
 .rv-form .err[hidden]{display:none}
 
 .order-cancel{margin:14px 0}
+
+/* промокод */
+.promo{margin:12px 0}
+.promo-form{display:flex;gap:8px}
+.promo-form input{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font-size:14px;text-transform:uppercase}
+.promo-on{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px;padding:8px 10px;border:1px dashed var(--border);border-radius:8px}
+.promo-line{color:var(--accent)}
+
+/* фільтри каталогу */
+.filters{border:1px solid var(--border);border-radius:12px;background:var(--surface);margin-bottom:16px}
+.filters>summary{cursor:pointer;padding:10px 14px;font-weight:600;font-size:14px;list-style:none}
+.filters>summary::-webkit-details-marker{display:none}
+.filters>summary::after{content:"▾";float:right;color:var(--muted)}
+.filters[open]>summary::after{content:"▴"}
+.filters-body{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;padding:4px 14px 14px}
+.filters fieldset{border:0;margin:0;padding:0;min-width:0}
+.filters legend{font-size:13px;color:var(--muted);margin-bottom:6px;padding:0}
+.price-range{display:flex;align-items:center;gap:8px}
+.price-range input{width:100%;min-width:0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{position:relative}
+.chip input{position:absolute;opacity:0;pointer-events:none}
+.chip span{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:16px;padding:5px 12px;font-size:13px;cursor:pointer}
+.chip input:checked+span{background:var(--primary);color:var(--primary-text);border-color:var(--primary)}
+.chip input:focus-visible+span{outline:2px solid var(--primary);outline-offset:2px}
+.chip .dot{width:12px;height:12px;border-radius:50%;border:1px solid rgba(128,128,128,.5);display:inline-block}
+.check{display:flex;align-items:center;gap:8px;font-size:14px;margin:4px 0}
+.filters-actions{display:flex;gap:8px;align-items:center;grid-column:1/-1}
+.filters-actions .add,.filters-actions .cta-outline{width:auto;padding:9px 18px;font-size:14px}

@@ -1,6 +1,7 @@
 from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.hashers import make_password
 from django.contrib.auth.password_validation import password_validators_help_text_html, validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
@@ -68,21 +69,9 @@ class RegisterForm(forms.Form):
                     self.add_error("password1", e)
         return data
 
-    def save(self):
-        """Створює користувача (логін = email). Повертає None, якщо email встигли зайняти."""
-        d = self.cleaned_data
-        try:
-            with transaction.atomic():
-                user = User.objects.create_user(
-                    username=d["email"], email=d["email"], password=d["password1"], first_name=d["first_name"])
-        except IntegrityError:
-            self.add_error("email", "Акаунт з таким email уже існує. Спробуйте увійти.")
-            return None
-        if d["phone"]:
-            profile = get_profile(user)
-            profile.phone = d["phone"]
-            profile.save(update_fields=["phone"])
-        return user
+    def password_hash(self):
+        """Хеш пароля для заявки на реєстрацію (відкритий пароль ніде не зберігається)."""
+        return make_password(self.cleaned_data["password1"])
 
 
 class LoginForm(AuthenticationForm):

@@ -1,20 +1,23 @@
 """Бізнес-логіка, спільна для HTML-сайту і REST API."""
 from django.db import transaction
 
-from . import notifications
-from .models import OrderItem, ProductVariant, get_profile
+from decimal import Decimal
+
+from . import notifications, promos
+from .models import OrderItem, ProductVariant, PromoCode, get_profile
 
 
 class OutOfStock(Exception):
     """Залишок варіанта менший за кількість у кошику."""
 
 
-def place_order(order, items, user=None):
+def place_order(order, items, user=None, promo=None):
     """Зберігає замовлення, його позиції і списує залишки. Працює в одній транзакції.
 
     order  — незбережений екземпляр Order (з полів форми або серіалізатора);
     items  — результат list(Cart.items());
-    user   — покупець (або None для гостя).
+    user   — покупець (або None для гостя);
+    promo  — застосований промокод (перевіряється ще раз під блокуванням; кидає promos.PromoError).
     """
     with transaction.atomic():
         locked = {v.pk: v for v in ProductVariant.objects.select_for_update().filter(
@@ -26,7 +29,14 @@ def place_order(order, items, user=None):
                     raise OutOfStock(f"«{i['product'].name} ({i['label']})» уже немає в потрібній кількості.")
         if user is not None and user.is_authenticated:
             order.user = user
-        order.total = sum(i["subtotal"] for i in items)
+        subtotal = sum(i["subtotal"] for i in items)
+        discount = Decimal("0")
+        if promo is not None:
+            # блокуємо промокод, щоб два одночасні замовлення не перевищили ліміт використань
+            promo = PromoCode.objects.select_for_update().get(pk=promo.pk)
+            discount = promos.validate(promo, items, user, order.email, order.phone)
+            order.promo, order.promo_code, order.discount = promo, promo.code, discount
+        order.total = subtotal - discount
         order.save()
         OrderItem.objects.bulk_create([
             OrderItem(order=order, product=i["product"], variant=i["variant"], variant_label=i["label"],

@@ -6,7 +6,7 @@ from django.db.models import Max
 from django.utils.html import format_html
 
 from .variants import MAX_COMBINATIONS, combinations, create_variants, parse_list
-from .models import Category, ChatMessage, Favorite, ChatThread, Order, OrderItem, Payment, Product, ProductImage, ProductVariant, Profile, Review, ReviewPhoto, validate_image_size
+from .models import Category, ChatMessage, Favorite, ChatThread, Order, OrderItem, Payment, Product, ProductImage, ProductVariant, Profile, PromoCode, Review, ReviewPhoto, validate_image_size
 
 User = get_user_model()
 
@@ -191,11 +191,28 @@ class OrderAdmin(admin.ModelAdmin):
     list_display = ("id", "name", "phone", "city", "address", "user", "total", "status", "payment_method",
                     "payment_status", "created")
     list_filter = ("status", "payment_method", "payment_status", "created")
-    readonly_fields = ("paid_at",)
+    readonly_fields = ("paid_at", "promo_code", "discount")
     list_editable = ("status",)
     search_fields = ("name", "phone", "email", "user__email")
     raw_id_fields = ("user",)
     inlines = [OrderItemInline, PaymentInline]
+
+
+@admin.register(PromoCode)
+class PromoCodeAdmin(admin.ModelAdmin):
+    list_display = ("code", "discount_display", "min_order", "uses", "once_per_customer", "starts_at", "ends_at", "is_active")
+    list_filter = ("is_active", "kind", "once_per_customer")
+    list_editable = ("is_active",)
+    search_fields = ("code",)
+
+    @admin.display(description="Знижка")
+    def discount_display(self, obj):
+        return obj.description
+
+    @admin.display(description="Використано")
+    def uses(self, obj):
+        used = obj.used_count
+        return f"{used} / {obj.max_uses}" if obj.max_uses is not None else used
 
 
 class ReviewPhotoInline(admin.TabularInline):

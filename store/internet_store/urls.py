@@ -20,6 +20,8 @@ urlpatterns = [
     path("cart/add/<int:pk>/", views.cart_add, name="cart_add"),
     path("cart/update/<str:key>/", views.cart_update, name="cart_update"),
     path("cart/remove/<str:key>/", views.cart_remove, name="cart_remove"),
+    path("promo/apply/", views.promo_apply, name="promo_apply"),
+    path("promo/remove/", views.promo_remove, name="promo_remove"),
     path("checkout/", views.checkout, name="checkout"),
     path("order/<int:pk>/success/", views.order_success, name="order_success"),
     path("order/<int:pk>/pay/", views.order_pay, name="order_pay"),
@@ -29,6 +31,8 @@ urlpatterns = [
 
     path("account/", acc.account, name="account"),
     path("account/register/", acc.register, name="register"),
+    path("account/register/verify/", acc.register_verify, name="register_verify"),
+    path("account/register/cancel/", acc.register_cancel, name="register_cancel"),
     path("account/login/", acc.login_view, name="login"),
     path("account/logout/", LogoutView.as_view(), name="logout"),
     path("account/orders/", acc.orders, name="account_orders"),

@@ -1,0 +1,5 @@
+{% if discount %}
+<div class="srow"><span>Сума товарів</span><span>{{ subtotal|floatformat:"0g" }} ₴</span></div>
+<div class="srow promo-line"><span>Знижка{% if promo %} ({{ promo.code }}){% endif %}</span><span>−{{ discount|floatformat:"0g" }} ₴</span></div>
+{% endif %}
+<div class="total"><span>Разом</span><span>{{ total|floatformat:"0g" }} ₴</span></div>

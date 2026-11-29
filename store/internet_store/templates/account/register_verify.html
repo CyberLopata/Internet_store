@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Підтвердження email — {{ SHOP.name }}{% endblock %}
+{% block content %}
+<div class="auth-card">
+  <h1>Підтвердіть email</h1>
+  <p class="muted">Ми надіслали 6-значний код на <b>{{ pending.email }}</b>. Введіть його нижче, щоб завершити реєстрацію. Код діє 15 хвилин.</p>
+  <form method="post" class="form">{% csrf_token %}
+    <div class="field">
+      <label for="code">Код з листа</label>
+      <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" minlength="6"
+             autocomplete="one-time-code" autofocus required placeholder="000000" style="letter-spacing:.4em;font-size:22px;text-align:center">
+      {% if error %}<div class="err">{{ error }}</div>{% endif %}
+    </div>
+    <button class="add" type="submit" name="action" value="confirm">Підтвердити</button>
+  </form>
+  <form method="post" class="form" style="margin-top:10px">{% csrf_token %}
+    <button class="cta-outline" type="submit" name="action" value="resend">Надіслати код ще раз</button>
+  </form>
+  <form method="post" action="{% url 'register_cancel' %}" class="auth-alt">{% csrf_token %}
+    Помилилися в адресі? <button class="linkish" type="submit" style="background:none;border:0;padding:0;cursor:pointer">Змінити email</button>
+  </form>
+  <p class="muted" style="font-size:13px">Не бачите листа? Перевірте папку «Спам».</p>
+</div>
+{% endblock %}

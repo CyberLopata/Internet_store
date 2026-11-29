@@ -137,7 +137,9 @@ def order_created(pk):
         f"👤 {_e(order.name, 120)} · {_e(order.phone, 40)}\n"
         f"📍 {_e(order.city, 100)}, {_e(order.address, 200)}\n"
         f"💳 {'Онлайн, очікує оплати' if online else 'Оплата при отриманні'}\n"
-        + "\n".join(lines) + f"\n<b>Разом: {_money(order.total)}</b>"
+        + "\n".join(lines)
+        + (f"\n🏷 Промокод {_e(order.promo_code, 40)}: −{_money(order.discount)}" if order.discount else "")
+        + f"\n<b>Разом: {_money(order.total)}</b>"
     )
     if order.comment:
         text += f"\n💬 {_e(order.comment, 400)}"

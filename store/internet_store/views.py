@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.contrib import messages
 from django.db import transaction
 from django.core.paginator import Paginator
@@ -5,12 +7,13 @@ from django.db.models import Avg, Count, F, Prefetch, Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_http_methods
 
-from . import notifications, novaposhta, payments
+from . import filters as catalog_filters
+from . import notifications, novaposhta, payments, promos
 from .cart import Cart
 from .forms import CheckoutForm, ReviewForm
 from . import recent as recent_views
@@ -50,23 +53,31 @@ def catalog(request, slug=None):
     if q:
         products = search_products(products, q)
         title = f"Пошук: {q}"
-    if request.GET.get("sale"):
-        products = products.filter(old_price__gt=F("price"))
+    elif request.GET.get("sale") and not category:
         title = "SALE"
+    flt = catalog_filters.parse(request.GET)
+    facets = catalog_filters.facets(products)  # варіанти для фільтрів беремо до їх застосування
+    products = catalog_filters.apply(products, flt)
     sort = request.GET.get("sort", "")
-    products = {
-        "price": products.order_by("price"),
-        "-price": products.order_by("-price"),
-    }.get(sort, products)
+    if sort not in catalog_filters.SORTS:
+        sort = ""
+    products = catalog_filters.order(products, sort)
     page = Paginator(products, PAGE_SIZE).get_page(request.GET.get("page"))
     params = request.GET.copy()
     params.pop("page", None)
+    reset = request.path + (f"?q={urlencode({'q': q})[2:]}" if q else "")
     return render(request, "catalog.html", {
         "category": category,
         "title": title,
         "page": page,
         "q": q,
         "sort": sort,
+        "sorts": [(key, label) for key, (label, _) in catalog_filters.SORTS.items()],
+        "f": flt,
+        "facets": facets,
+        "selected_sizes": {x.casefold() for x in flt.sizes},
+        "selected_colors": {x.casefold() for x in flt.colors},
+        "reset_url": reset,
         "querystring": params.urlencode(),
         "subcategories": category.children.all() if category else Category.objects.filter(parent__isnull=True),
     })
@@ -155,15 +166,42 @@ def _drawer_response(request):
     items = list(cart.items())  # спершу items(): він прибирає неактивні товари
     html = render_to_string(
         "partials/_cart_drawer_body.html",
-        {"items": items, "total": sum(i["subtotal"] for i in items)},
+        {"items": items, **_totals(request, items)},
         request=request,
     )
     return JsonResponse({"count": len(cart), "html": html})
 
 
+def _totals(request, items):
+    """Контекст сум із урахуванням застосованого промокоду."""
+    subtotal = sum((i["subtotal"] for i in items), Decimal("0"))
+    promo, discount, error = promos.current(request, items)
+    if error:
+        messages.warning(request, error)
+    return {"promo": promo, "discount": discount, "subtotal": subtotal, "total": subtotal - discount,
+            "promo_error": error}
+
+
 def cart_detail(request):
     items = list(Cart(request).items())
-    return render(request, "cart.html", {"items": items, "total": sum(i["subtotal"] for i in items)})
+    return render(request, "cart.html", {"items": items, **_totals(request, items)})
+
+
+@require_POST
+def promo_apply(request):
+    items = list(Cart(request).items())
+    try:
+        promo = promos.apply_code(request, request.POST.get("code", ""), items)
+        messages.success(request, f"Промокод {promo.code} застосовано ({promo.description}).")
+    except promos.PromoError as e:
+        messages.error(request, str(e))
+    return _back(request, fallback="cart")
+
+
+@require_POST
+def promo_remove(request):
+    promos.remove_code(request)
+    return _back(request, fallback="cart")
 
 
 def cart_drawer(request):
@@ -241,12 +279,20 @@ def checkout(request):
         return redirect("catalog")
     initial = _checkout_initial(request.user) if request.user.is_authenticated else None
     form = CheckoutForm(request.POST or None, initial=initial, online_enabled=payments.enabled())
+    totals = _totals(request, items)
+    if request.method == "POST" and totals["promo_error"]:
+        # код став недійсним: не оформлюємо мовчки без знижки, а показуємо покупцеві нову суму
+        return redirect("checkout")
     if request.method == "POST" and form.is_valid():
         try:
-            order = place_order(form.save(commit=False), items, request.user)
+            order = place_order(form.save(commit=False), items, request.user, promo=totals["promo"])
         except OutOfStock as e:
             messages.error(request, f"{e} Перегляньте кошик.")
             return redirect("cart")
+        except promos.PromoError as e:  # напр. код «один раз на покупця» і email/телефон уже використовували
+            promos.remove_code(request)
+            messages.error(request, f"{e} Промокод знято, перевірте суму.")
+            return redirect("checkout")
         if request.user.is_authenticated:
             remember_delivery(request.user, order)
         cart.clear()
@@ -255,7 +301,7 @@ def checkout(request):
             return redirect("order_pay", pk=order.pk)
         return redirect("order_success", pk=order.pk)
     return render(request, "checkout.html", {
-        "form": form, "items": items, "total": sum(i["subtotal"] for i in items), "np_enabled": novaposhta.enabled(),
+        "form": form, "items": items, **totals, "np_enabled": novaposhta.enabled(),
     })
 
 

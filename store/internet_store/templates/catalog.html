@@ -10,22 +10,59 @@
 </div>
 {% endif %}
 
-<form class="toolbar" method="get">
+<form class="filters-form" method="get">
   {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
-  {% if request.GET.sale %}<input type="hidden" name="sale" value="1">{% endif %}
-  <span class="muted">Знайдено: {{ page.paginator.count }}</span>
-  <label>Сортування
-    <select name="sort" onchange="this.form.submit()">
-      <option value="">За новизною</option>
-      <option value="price"{% if sort == "price" %} selected{% endif %}>Спочатку дешевші</option>
-      <option value="-price"{% if sort == "-price" %} selected{% endif %}>Спочатку дорожчі</option>
-    </select>
-  </label>
+  <div class="toolbar">
+    <span class="muted">Знайдено: {{ page.paginator.count }}</span>
+    <label>Сортування
+      <select name="sort" onchange="this.form.submit()">
+        {% for key, label in sorts %}<option value="{{ key }}"{% if sort == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+  </div>
+  <details class="filters"{% if f.active_count %} open{% endif %}>
+    <summary>Фільтри{% if f.active_count %} ({{ f.active_count }}){% endif %}</summary>
+    <div class="filters-body">
+      <fieldset>
+        <legend>Ціна, ₴</legend>
+        <div class="price-range">
+          <input type="number" name="price_min" min="0" step="1" inputmode="numeric" value="{{ f.price_min|default_if_none:''|floatformat:'0' }}" placeholder="від {{ facets.price_min|default_if_none:''|floatformat:'0' }}" aria-label="Ціна від">
+          <span>—</span>
+          <input type="number" name="price_max" min="0" step="1" inputmode="numeric" value="{{ f.price_max|default_if_none:''|floatformat:'0' }}" placeholder="до {{ facets.price_max|default_if_none:''|floatformat:'0' }}" aria-label="Ціна до">
+        </div>
+      </fieldset>
+      {% if facets.sizes %}
+      <fieldset>
+        <legend>Розмір</legend>
+        <div class="chips">
+          {% for size in facets.sizes %}<label class="chip"><input type="checkbox" name="size" value="{{ size }}"{% if size|lower in selected_sizes %} checked{% endif %}><span>{{ size }}</span></label>{% endfor %}
+        </div>
+      </fieldset>
+      {% endif %}
+      {% if facets.colors %}
+      <fieldset>
+        <legend>Колір</legend>
+        <div class="chips">
+          {% for c in facets.colors %}<label class="chip"><input type="checkbox" name="color" value="{{ c.name }}"{% if c.name|lower in selected_colors %} checked{% endif %}><span>{% if c.hex %}<i class="dot" style="background:{{ c.hex }}"></i>{% endif %}{{ c.name }}</span></label>{% endfor %}
+        </div>
+      </fieldset>
+      {% endif %}
+      <fieldset>
+        <legend>Показати</legend>
+        <label class="check"><input type="checkbox" name="in_stock" value="1"{% if f.in_stock %} checked{% endif %}> Лише в наявності</label>
+        <label class="check"><input type="checkbox" name="sale" value="1"{% if f.sale %} checked{% endif %}> Лише зі знижкою (SALE)</label>
+      </fieldset>
+      <div class="filters-actions">
+        <button class="add" type="submit">Застосувати</button>
+        {% if f.active_count %}<a class="cta-outline" href="{{ reset_url }}">Скинути</a>{% endif %}
+      </div>
+    </div>
+  </details>
 </form>
 
 <div class="grid">
   {% for p in page %}{% include "partials/_product_card.html" %}
-  {% empty %}<p class="empty">Нічого не знайдено</p>{% endfor %}
+  {% empty %}<p class="empty">Нічого не знайдено{% if f.active_count %}. <a class="linkish" href="{{ reset_url }}">Скинути фільтри</a>{% endif %}</p>{% endfor %}
 </div>
 
 {% if page.has_other_pages %}

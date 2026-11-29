@@ -9,10 +9,12 @@ from django.contrib.auth.views import (
 from django.contrib.messages.views import SuccessMessageMixin
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
+from django.views.decorators.http import require_POST
 from django.utils.http import url_has_allowed_host_and_scheme
 
+from . import email_verification
 from .account_forms import LoginForm, ProfileForm, RegisterForm
-from .models import Order
+from .models import Order, PendingRegistration
 
 AUTH_BACKEND = "internet_store.backends.EmailOrUsernameBackend"
 
@@ -25,6 +27,10 @@ def _safe_next(request):
     return ""
 
 
+PENDING_KEY = "pending_registration"
+PENDING_NEXT_KEY = "pending_registration_next"
+
+
 def register(request):
     if request.user.is_authenticated:
         return redirect("account")
@@ -32,12 +38,70 @@ def register(request):
     if request.method == "POST" and form.is_valid():
         if form.cleaned_data["website"]:  # спрацювала приманка: вдаємо успіх, але нічого не створюємо
             return redirect("index")
-        user = form.save()
-        if user is not None:
-            login(request, user, backend=AUTH_BACKEND)
-            messages.success(request, "Акаунт створено. Ласкаво просимо!")
-            return redirect(_safe_next(request) or "account")
+        d = form.cleaned_data
+        try:
+            pending, note = email_verification.start(d["email"], d["first_name"], d["phone"], form.password_hash())
+        except email_verification.VerificationError as e:
+            form.add_error("email", str(e))
+        else:
+            request.session[PENDING_KEY] = pending.pk
+            request.session[PENDING_NEXT_KEY] = _safe_next(request)
+            if note:
+                messages.info(request, note)
+            else:
+                messages.success(request, f"Ми надіслали 6-значний код на {pending.email}.")
+            return redirect("register_verify")
     return render(request, "account/register.html", {"form": form, "next": _safe_next(request)})
+
+
+def _pending(request):
+    return PendingRegistration.objects.filter(pk=request.session.get(PENDING_KEY)).first()
+
+
+def register_verify(request):
+    """Крок 2: введення 6-значного коду з листа. Після цього створюється акаунт і покупець входить."""
+    if request.user.is_authenticated:
+        return redirect("account")
+    pending = _pending(request)
+    if pending is None:
+        messages.info(request, "Почніть реєстрацію спочатку.")
+        return redirect("register")
+    error = ""
+    if request.method == "POST":
+        action = request.POST.get("action", "confirm")
+        if action == "resend":
+            try:
+                email_verification.issue_code(pending)
+                messages.success(request, "Новий код надіслано.")
+            except email_verification.VerificationError as e:
+                messages.error(request, str(e))
+            return redirect("register_verify")
+        try:
+            user = email_verification.confirm(pending, request.POST.get("code", ""))
+        except email_verification.VerificationError as e:
+            error = str(e)
+            if not PendingRegistration.objects.filter(pk=pending.pk).exists():  # заявку видалено (email зайнято)
+                request.session.pop(PENDING_KEY, None)
+                messages.error(request, error)
+                return redirect("login")
+        else:
+            nxt = request.session.pop(PENDING_NEXT_KEY, "")
+            request.session.pop(PENDING_KEY, None)
+            login(request, user, backend=AUTH_BACKEND)
+            messages.success(request, "Email підтверджено. Ласкаво просимо!")
+            return redirect(nxt if nxt and url_has_allowed_host_and_scheme(
+                nxt, allowed_hosts={request.get_host()}, require_https=request.is_secure()) else "account")
+    return render(request, "account/register_verify.html", {"pending": pending, "error": error})
+
+
+@require_POST
+def register_cancel(request):
+    """«Змінити email»: скасовує заявку й повертає до форми реєстрації."""
+    pending = _pending(request)
+    if pending:
+        pending.delete()
+    request.session.pop(PENDING_KEY, None)
+    return redirect("register")
 
 
 login_view = LoginView.as_view(

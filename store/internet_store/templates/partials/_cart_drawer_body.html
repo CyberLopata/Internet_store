@@ -20,7 +20,7 @@
   {% endfor %}
 </div>
 <div class="dfoot">
-  <div class="total"><span>Разом</span><span>{{ total|floatformat:"0g" }} ₴</span></div>
+  {% include "partials/_totals.html" %}
   <a class="add" href="{% url 'checkout' %}">Оформити замовлення</a>
   <a class="back" href="{% url 'cart' %}">Переглянути кошик</a>
 </div>

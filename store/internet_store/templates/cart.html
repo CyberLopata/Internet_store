@@ -19,7 +19,8 @@
     {% endfor %}
   </div>
   <aside class="summary">
-    <div class="total"><span>Разом</span><span>{{ total|floatformat:"0g" }} ₴</span></div>
+    {% include "partials/_promo.html" %}
+    {% include "partials/_totals.html" %}
     <a class="add" href="{% url 'checkout' %}">Оформити замовлення</a>
     <a class="back" href="{% url 'catalog' %}">← Продовжити покупки</a>
   </aside>
