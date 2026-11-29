@@ -29,17 +29,26 @@ class TelegramError(Exception):
     pass
 
 
+def forum_chat():
+    return str(getattr(settings, "TELEGRAM_FORUM_CHAT_ID", "") or "")
+
+
+def recipients():
+    """Куди слати сповіщення: група з темами, якщо вона задана, інакше особисті чати."""
+    return [forum_chat()] if forum_chat() else list(settings.TELEGRAM_CHAT_IDS)
+
+
 def enabled():
-    return bool(settings.TELEGRAM_BOT_TOKEN and settings.TELEGRAM_CHAT_IDS)
+    return bool(settings.TELEGRAM_BOT_TOKEN and recipients())
 
 
-def _api_call(method, payload, token=None):
+def _api_call(method, payload, token=None, timeout=TIMEOUT):
     """Виклик Bot API. Помилки перетворюються на TelegramError без токена в тексті (він є в URL)."""
     url = API_URL.format(token=token or settings.TELEGRAM_BOT_TOKEN, method=method)
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read())
     except urllib.error.HTTPError as e:
         try:
@@ -58,7 +67,7 @@ def _deliver(text):
     payload = {"text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
     if len(text) > MAX_LEN:  # запас на випадок дуже довгого вмісту: надсилаємо простим текстом
         payload = {"text": html.unescape(re.sub(r"<[^>]+>", "", text))[:MAX_LEN]}
-    for chat_id in settings.TELEGRAM_CHAT_IDS:
+    for chat_id in recipients():
         try:
             _api_call("sendMessage", {**payload, "chat_id": chat_id})
         except TelegramError as e:
@@ -176,17 +185,76 @@ def review_created(pk):
     send(text + _link(reverse("admin:internet_store_review_change", args=[review.pk])))
 
 
+def _chat_text(msg):
+    text = f"💬 <b>Чат №{msg.thread_id}</b> · {_e(msg.thread.customer_name, 120)}"
+    if msg.product:
+        text += f"\nПро товар: «{_e(msg.product.name, 120)}»"
+    return text + f"\n{_e(msg.text, 800)}"
+
+
+def _ensure_topic(thread_pk, chat_id, force=False):
+    """Повертає id теми цього чату; створює її при потребі (або заново, якщо стару видалили)."""
+    from django.db import transaction as tx
+
+    from .models import ChatThread
+
+    with tx.atomic():
+        thread = ChatThread.objects.select_for_update().get(pk=thread_pk)
+        if thread.telegram_topic_id and not force:
+            return thread.telegram_topic_id
+        name = f"Чат №{thread.pk} · {thread.customer_name}"[:128]
+        topic = _api_call("createForumTopic", {"chat_id": chat_id, "name": name})
+        thread.telegram_topic_id = topic["message_thread_id"]
+        thread.save(update_fields=["telegram_topic_id"])
+        return thread.telegram_topic_id
+
+
+def _chat_to_topic(pk, close_db=False):
+    from django.db import connection
+
+    from .models import ChatMessage
+
+    try:
+        msg = ChatMessage.objects.select_related("thread", "product").filter(pk=pk).first()
+        if msg is None:
+            return
+        chat_id = forum_chat()
+        text = _chat_text(msg) + _link(reverse("seller_chat_thread", args=[msg.thread_id]), "Відкрити чат на сайті")
+        for attempt in (1, 2):
+            topic_id = _ensure_topic(msg.thread_id, chat_id, force=attempt == 2)
+            try:
+                _api_call("sendMessage", {"chat_id": chat_id, "message_thread_id": topic_id, "text": text[:MAX_LEN],
+                                          "parse_mode": "HTML", "disable_web_page_preview": True})
+                return
+            except TelegramError as e:
+                if attempt == 1 and "thread not found" in str(e).lower():
+                    continue  # тему видалили в Telegram — створюємо нову
+                raise
+    except TelegramError as e:
+        log.warning("Telegram: не вдалося надіслати в тему: %s", e)
+    except Exception as e:
+        log.warning("Telegram: несподівана помилка (%s)", type(e).__name__)
+    finally:
+        if close_db:
+            connection.close()
+
+
 @_safe
 def chat_message(pk):
     from .models import ChatMessage
 
+    if forum_chat():
+        # створення теми — мережевий виклик, тому не затримуємо запит покупця
+        if getattr(settings, "TELEGRAM_ASYNC", True):
+            threading.Thread(target=_chat_to_topic, args=(pk, True), daemon=True).start()
+        else:
+            _chat_to_topic(pk)
+        return
     msg = ChatMessage.objects.select_related("thread", "product").filter(pk=pk).first()
     if msg is None:
         return
-    text = f"💬 <b>Нове повідомлення від {_e(msg.thread.customer_name, 120)}</b>"
-    if msg.product:
-        text += f"\nПро товар: «{_e(msg.product.name, 120)}»"
-    send(text + f"\n{_e(msg.text, 800)}" + _link(reverse("seller_chat_thread", args=[msg.thread_id]), "Відповісти в чаті"))
+    send(_chat_text(msg) + "\n\n↩️ Натисніть Reply, щоб відповісти покупцеві" +
+         _link(reverse("seller_chat_thread", args=[msg.thread_id]), "Відкрити чат на сайті"))
 
 
 # ───────────────────────── сигнали (відгуки та чат) ─────────────────────────
@@ -199,8 +267,9 @@ def _on_review_saved(sender, instance, created, **kwargs):
 def _on_chat_message_saved(sender, instance, created, **kwargs):
     if not created or instance.seller or not enabled():
         return
-    # як і лист продавцю: сповіщаємо лише про перше непрочитане, щоб серія повідомлень не засипала чат
-    if sender.objects.filter(thread_id=instance.thread_id, seller=False, read=False).exclude(pk=instance.pk).exists():
+    # як і лист продавцю: сповіщаємо лише про перше непрочитане, щоб серія повідомлень не засипала чат.
+    # У групі з темами кожен чат має свою тему, тож там надсилаємо всі повідомлення.
+    if not forum_chat() and sender.objects.filter(thread_id=instance.thread_id, seller=False, read=False).exclude(pk=instance.pk).exists():
         return
     transaction.on_commit(lambda: chat_message(instance.pk))
 

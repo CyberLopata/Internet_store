@@ -13,20 +13,56 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
+def _env_bool(name, default=False):
+    value = os.environ.get(name)
+    if value is None or value.strip() == '':
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'django-insecure-dev-only-change-me')
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DJANGO_DEBUG', '1') == '1'
+# ---- Безпека ----
+# Типово сайт працює в БОЙОВОМУ режимі: DEBUG вимкнено, без ключів він не запуститься.
+# Для розробки в .env задайте DJANGO_DEBUG=1 (див. .env.example).
+DEBUG = _env_bool('DJANGO_DEBUG', False)
 
-ALLOWED_HOSTS = [h for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h]
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ImproperlyConfigured(
+            "Не задано DJANGO_SECRET_KEY. Згенеруйте ключ: "
+            "python -c \"import secrets; print(secrets.token_urlsafe(64))\" і додайте в .env. "
+            "Для розробки можна задати DJANGO_DEBUG=1.")
+    SECRET_KEY = 'django-insecure-dev-only-change-me'  # лише для DJANGO_DEBUG=1
+
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
+# Адреси сайту для CSRF (з https://), напр. тунель ngrok: DJANGO_CSRF_TRUSTED_ORIGINS=https://xxxx.ngrok-free.app
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
+
+# HTTPS: у бойовому режимі вмикається сам. Локально по http без DEBUG: DJANGO_HTTPS=0.
+HTTPS = (not DEBUG) and _env_bool('DJANGO_HTTPS', True)
+# Якщо перед сайтом стоїть проксі з TLS (nginx, Caddy, хостинг) — DJANGO_BEHIND_PROXY=1.
+# Вмикайте лише коли проксі справді перезаписує X-Forwarded-Proto, інакше цей заголовок можна підробити.
+if _env_bool('DJANGO_BEHIND_PROXY', False):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SECURE_SSL_REDIRECT = HTTPS
+SESSION_COOKIE_SECURE = HTTPS
+CSRF_COOKIE_SECURE = HTTPS
+# Починаємо з години; після перевірки HTTPS збільшіть (рекомендовано 31536000 = рік).
+SECURE_HSTS_SECONDS = int(os.environ.get('DJANGO_HSTS_SECONDS', '3600')) if HTTPS else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool('DJANGO_HSTS_INCLUDE_SUBDOMAINS', False)
+SECURE_HSTS_PRELOAD = _env_bool('DJANGO_HSTS_PRELOAD', False)
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'same-origin'
+X_FRAME_OPTIONS = 'DENY'
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
 
 
 # Application definition
@@ -89,12 +125,17 @@ if os.environ.get('DB_ENGINE') == 'sqlite':
         }
     }
 else:
+    DB_PASSWORD = os.environ.get('DB_PASSWORD', '')
+    if not DB_PASSWORD:
+        if not DEBUG:
+            raise ImproperlyConfigured("Не задано DB_PASSWORD (пароль PostgreSQL) у .env.")
+        DB_PASSWORD = 'secret_password'  # лише для DJANGO_DEBUG=1
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
             'NAME': os.environ.get('DB_NAME', 'django_db'),
             'USER': os.environ.get('DB_USER', 'django_user'),
-            'PASSWORD': os.environ.get('DB_PASSWORD', 'secret_password'),
+            'PASSWORD': DB_PASSWORD,
             'HOST': os.environ.get('DB_HOST', 'db'),
             'PORT': os.environ.get('DB_PORT', '5432'),
         }
@@ -181,6 +222,9 @@ LIQPAY_PAYTYPES = os.environ.get('LIQPAY_PAYTYPES', '')  # напр. "card,gpay"
 # Сповіщення продавцю в Telegram (бот створюється в @BotFather). Без токена й chat_id вимкнено.
 TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '')
 TELEGRAM_CHAT_IDS = [c.strip() for c in os.environ.get('TELEGRAM_CHAT_IDS', '').split(',') if c.strip()]
+# Група Telegram з увімкненими «Темами»: кожен чат покупця отримує окрему тему, замовлення йдуть у «Загальну».
+# Якщо задано, сповіщення надходять лише туди (а не в TELEGRAM_CHAT_IDS).
+TELEGRAM_FORUM_CHAT_ID = os.environ.get('TELEGRAM_FORUM_CHAT_ID', '').strip()
 SITE_URL = os.environ.get('SITE_URL', '')  # напр. https://shop.example — для посилань у повідомленнях
 UNPAID_ORDER_TIMEOUT_MINUTES = int(os.environ.get('UNPAID_ORDER_TIMEOUT_MINUTES', '30'))
 

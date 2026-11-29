@@ -26,4 +26,4 @@ class Command(BaseCommand):
             name = chat.get("title") or " ".join(filter(None, [chat.get("first_name"), chat.get("last_name")])) \
                 or chat.get("username", "")
             self.stdout.write(f"{cid}\t{chat.get('type', '')}\t{name}")
-        self.stdout.write("\nДодайте потрібний id у .env: TELEGRAM_CHAT_IDS=<id> (кілька — через кому).")
+        self.stdout.write("\nДодайте потрібний id у .env: TELEGRAM_CHAT_IDS=<id> (кілька — через кому), або id групи з темами: TELEGRAM_FORUM_CHAT_ID=<id>.")

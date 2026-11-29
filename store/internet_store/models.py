@@ -468,6 +468,7 @@ class ChatThread(models.Model):
     )
     created = models.DateTimeField("Створено", auto_now_add=True)
     updated = models.DateTimeField("Остання активність", auto_now=True)
+    telegram_topic_id = models.BigIntegerField("Тема в Telegram", null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ["-updated"]

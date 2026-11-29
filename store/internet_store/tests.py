@@ -1502,3 +1502,207 @@ class TelegramNotificationTests(TestCase):
 def mock_api_result(result):
     from unittest import mock
     return mock.patch("internet_store.notifications._api_call", return_value=result)
+
+
+class TelegramReplyTests(TestCase):
+    """Відповідь продавця з Telegram (Reply на «Чат №N») потрапляє покупцеві в чат."""
+
+    def setUp(self):
+        from unittest import mock
+        from .models import ChatMessage, ChatThread
+        self.thread = ChatThread.objects.create()
+        self.question = ChatMessage.objects.create(thread=self.thread, seller=False, text="Є розмір M?")
+        self.sent = []
+        patcher = mock.patch("internet_store.notifications._api_call",
+                             side_effect=lambda method, payload, token=None, timeout=5: self.sent.append((method, payload)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def update(self, text="Так, є", chat="111", reply_text=None):
+        reply_text = f"💬 Чат №{self.thread.pk} · Гість\nЄ розмір M?" if reply_text is None else reply_text
+        msg = {"message_id": 7, "chat": {"id": int(chat)}, "text": text}
+        if reply_text:
+            msg["reply_to_message"] = {"text": reply_text}
+        return {"update_id": 1, "message": msg}
+
+    @override_settings(**TG)
+    def test_reply_creates_seller_message_and_marks_read(self):
+        from . import telegram_bot
+        from .models import ChatMessage
+        reply = telegram_bot.handle_update(self.update())
+        self.assertTrue(reply.seller)
+        self.assertEqual(reply.text, "Так, є")
+        self.assertEqual(reply.thread_id, self.thread.pk)
+        self.question.refresh_from_db()
+        self.assertTrue(self.question.read)
+        self.assertIn("Надіслано", self.sent[-1][1]["text"])
+        self.assertEqual(ChatMessage.objects.filter(seller=True).count(), 1)
+
+    @override_settings(**TG)
+    def test_stranger_is_ignored(self):
+        from . import telegram_bot
+        from .models import ChatMessage
+        self.assertIsNone(telegram_bot.handle_update(self.update(chat="999")))
+        self.assertEqual(ChatMessage.objects.filter(seller=True).count(), 0)
+        self.assertEqual(self.sent, [])
+
+    @override_settings(**TG)
+    def test_plain_message_and_foreign_reply_get_hint(self):
+        from . import telegram_bot
+        self.assertIsNone(telegram_bot.handle_update(self.update(reply_text="")))
+        self.assertIn("Reply", self.sent[-1][1]["text"])
+        self.assertIsNone(telegram_bot.handle_update(self.update(reply_text="Привіт")))
+        self.assertIn("не сповіщення", self.sent[-1][1]["text"])
+
+    @override_settings(**TG)
+    def test_too_long_and_missing_thread(self):
+        from . import telegram_bot
+        from .models import ChatMessage
+        self.assertIsNone(telegram_bot.handle_update(self.update(text="а" * 1001)))
+        self.assertIsNone(telegram_bot.handle_update(self.update(reply_text="Чат №99999")))
+        self.assertEqual(ChatMessage.objects.filter(seller=True).count(), 0)
+
+    @override_settings(**TG)
+    def test_notification_contains_thread_marker(self):
+        from . import notifications
+        with self.captureOnCommitCallbacks(execute=True):
+            notifications.chat_message(self.question.pk)
+        text = [p["text"] for m, p in self.sent if m == "sendMessage"][0]
+        self.assertIn(f"Чат №{self.thread.pk}", text)
+        self.assertIn("Reply", text)
+
+    @override_settings(**TG)
+    def test_poll_once_advances_offset(self):
+        from unittest import mock
+        from . import telegram_bot
+        with mock.patch("internet_store.notifications._api_call",
+                        side_effect=lambda m, p, token=None, timeout=5: [self.update()] if m == "getUpdates" else None):
+            self.assertEqual(telegram_bot.poll_once(), 2)
+
+
+class SecuritySettingsTests(TestCase):
+    """Налаштування безпеки перевіряємо в окремому процесі: вони читаються під час імпорту."""
+
+    def run_settings(self, **env):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        base = {k: v for k, v in os.environ.items() if not k.startswith(("DJANGO_", "DB_"))}
+        base.update({"DB_ENGINE": "sqlite", **env})
+        code = ("import django,os;os.environ['DJANGO_SETTINGS_MODULE']='store.settings';"
+                "from django.conf import settings as s;"
+                "print(s.DEBUG,s.SESSION_COOKIE_SECURE,s.SECURE_SSL_REDIRECT,s.SECURE_HSTS_SECONDS)")
+        return subprocess.run([sys.executable, "-c", code], env=base, capture_output=True, text=True,
+                              cwd=Path(__file__).resolve().parent.parent)
+
+    def test_production_requires_secret_key(self):
+        r = self.run_settings()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("DJANGO_SECRET_KEY", r.stderr)
+
+    def test_production_defaults_are_secure(self):
+        r = self.run_settings(DJANGO_SECRET_KEY="x" * 60)
+        self.assertEqual(r.stdout.split(), ["False", "True", "True", "3600"])
+
+    def test_debug_mode_works_without_secrets(self):
+        r = self.run_settings(DJANGO_DEBUG="1")
+        self.assertEqual(r.stdout.split(), ["True", "False", "False", "0"])
+
+    def test_postgres_requires_password_in_production(self):
+        r = self.run_settings(DJANGO_SECRET_KEY="x" * 60, DB_ENGINE="postgres")
+        self.assertIn("DB_PASSWORD", r.stderr)
+
+
+FORUM = dict(TELEGRAM_BOT_TOKEN="123:secret-token", TELEGRAM_CHAT_IDS=[], TELEGRAM_FORUM_CHAT_ID="-100500",
+             TELEGRAM_ASYNC=False, SITE_URL="https://shop.example")
+
+
+class TelegramForumTests(TestCase):
+    """Група з темами: кожен чат покупця — окрема тема, відповідь пишуть прямо в ній."""
+
+    def setUp(self):
+        from unittest import mock
+        from .models import ChatMessage, ChatThread
+        self.thread = ChatThread.objects.create()
+        self.msg = ChatMessage.objects.create(thread=self.thread, seller=False, text="Є розмір M?")
+        self.sent, self.fail_once = [], []
+
+        def fake(method, payload, token=None, timeout=5):
+            self.sent.append((method, payload))
+            if method == "createForumTopic":
+                return {"message_thread_id": 40 + sum(1 for m, _ in self.sent if m == "createForumTopic")}
+            if method == "sendMessage" and self.fail_once:
+                from internet_store.notifications import TelegramError
+                raise TelegramError(self.fail_once.pop())
+        patcher = mock.patch("internet_store.notifications._api_call", side_effect=fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def methods(self):
+        return [m for m, _ in self.sent]
+
+    @override_settings(**FORUM)
+    def test_first_message_creates_topic_next_reuses_it(self):
+        from . import notifications
+        from .models import ChatMessage
+        notifications.chat_message(self.msg.pk)
+        self.assertEqual(self.methods(), ["createForumTopic", "sendMessage"])
+        self.assertIn(f"Чат №{self.thread.pk}", self.sent[0][1]["name"])
+        self.assertEqual(self.sent[1][1]["chat_id"], "-100500")
+        self.assertEqual(self.sent[1][1]["message_thread_id"], 41)
+        self.thread.refresh_from_db()
+        self.assertEqual(self.thread.telegram_topic_id, 41)
+        second = ChatMessage.objects.create(thread=self.thread, seller=False, text="Ще питання")
+        notifications.chat_message(second.pk)
+        self.assertEqual(self.methods(), ["createForumTopic", "sendMessage", "sendMessage"])
+
+    @override_settings(**FORUM)
+    def test_every_customer_message_is_sent_in_forum_mode(self):
+        from .models import ChatMessage
+        with self.captureOnCommitCallbacks(execute=True):
+            ChatMessage.objects.create(thread=self.thread, seller=False, text="Перше")
+            ChatMessage.objects.create(thread=self.thread, seller=False, text="Друге")
+        self.assertEqual(self.methods().count("sendMessage"), 2)
+
+    @override_settings(**FORUM)
+    def test_deleted_topic_is_recreated(self):
+        from . import notifications
+        self.thread.telegram_topic_id = 7
+        self.thread.save()
+        self.fail_once.append("Bad Request: message thread not found")
+        notifications.chat_message(self.msg.pk)
+        self.assertEqual(self.methods(), ["sendMessage", "createForumTopic", "sendMessage"])
+        self.thread.refresh_from_db()
+        self.assertEqual(self.thread.telegram_topic_id, 41)
+
+    @override_settings(**FORUM)
+    def test_message_in_topic_becomes_seller_reply(self):
+        from . import telegram_bot
+        self.thread.telegram_topic_id = 41
+        self.thread.save()
+        upd = {"update_id": 1, "message": {"message_id": 9, "message_thread_id": 41, "chat": {"id": -100500},
+                                           "text": "Так, є", "reply_to_message": {"message_id": 41}}}
+        reply = telegram_bot.handle_update(upd)
+        self.assertTrue(reply.seller)
+        self.assertEqual(reply.thread_id, self.thread.pk)
+        self.msg.refresh_from_db()
+        self.assertTrue(self.msg.read)
+        self.assertEqual(self.methods(), ["setMessageReaction"])
+
+    @override_settings(**FORUM)
+    def test_unknown_topic_and_other_groups_ignored(self):
+        from . import telegram_bot
+        from .models import ChatMessage
+        base = {"message_id": 9, "message_thread_id": 99, "chat": {"id": -100500}, "text": "привіт"}
+        self.assertIsNone(telegram_bot.handle_update({"update_id": 1, "message": base}))
+        self.assertIsNone(telegram_bot.handle_update({"update_id": 2, "message": {**base, "chat": {"id": -1}}}))
+        self.assertEqual(ChatMessage.objects.filter(seller=True).count(), 0)
+        self.assertEqual(self.sent, [])
+
+    @override_settings(**FORUM)
+    def test_orders_go_to_forum_general(self):
+        from . import notifications
+        notifications.send("тест")
+        self.assertEqual(self.sent[0][1]["chat_id"], "-100500")
+        self.assertNotIn("message_thread_id", self.sent[0][1])
