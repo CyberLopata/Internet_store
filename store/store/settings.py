@@ -40,7 +40,7 @@ if not SECRET_KEY:
             "Для розробки можна задати DJANGO_DEBUG=1.")
     SECRET_KEY = 'django-insecure-dev-only-change-me'  # лише для DJANGO_DEBUG=1
 
-ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost').split(',') if h.strip()]
 # Адреси сайту для CSRF (з https://), напр. тунель ngrok: DJANGO_CSRF_TRUSTED_ORIGINS=https://xxxx.ngrok-free.app
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
 
