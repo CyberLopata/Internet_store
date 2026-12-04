@@ -2,6 +2,9 @@
 
 Акаунт створюється лише після введення правильного коду, тож випадкова чи чужа адреса не потрапить у базу.
 Код зберігається тільки у вигляді хеша, діє 15 хвилин, після 5 помилок анулюється.
+
+Кожна заявка належить сесії, яка її створила: чужа спроба з тим самим email не змінює її пароль.
+Ліміти листів рахуються за адресою (по всіх заявках за добу), тому «почати спочатку» їх не обнуляє.
 """
 import secrets
 from datetime import timedelta
@@ -10,6 +13,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
+from django.db.models import F, Max, Sum
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
@@ -46,11 +50,13 @@ def _send(pending, code):
 def issue_code(pending):
     """Генерує новий код, зберігає його хеш і надсилає лист. Кидає VerificationError, якщо ліміт вичерпано."""
     now = timezone.now()
-    if pending.sent_at and now - pending.sent_at < RESEND_COOLDOWN:
-        wait = int((RESEND_COOLDOWN - (now - pending.sent_at)).total_seconds()) + 1
+    sent = PendingRegistration.objects.filter(email=pending.email, created__gte=now - STALE_AFTER).aggregate(
+        total=Sum("sends"), last=Max("sent_at"))
+    if sent["last"] and now - sent["last"] < RESEND_COOLDOWN:
+        wait = int((RESEND_COOLDOWN - (now - sent["last"])).total_seconds()) + 1
         raise VerificationError(f"Новий код можна запросити через {wait} с.")
-    if pending.sends >= MAX_SENDS:
-        raise VerificationError("Забагато запитів коду. Почніть реєстрацію спочатку або спробуйте пізніше.")
+    if (sent["total"] or 0) >= MAX_SENDS:
+        raise VerificationError("Забагато запитів коду на цю адресу. Спробуйте завтра.")
     code = _new_code()
     pending.code_hash = _hash(pending.pk, code)
     pending.attempts = 0
@@ -63,16 +69,22 @@ def issue_code(pending):
         raise VerificationError("Не вдалося надіслати лист. Перевірте адресу й спробуйте ще раз.") from None
 
 
-def start(email, first_name, last_name, patronymic, phone, password_hash):
-    """Починає реєстрацію: зберігає заявку й надсилає код. Повторна спроба з тим самим email оновлює заявку."""
+def start(email, first_name, last_name, patronymic, phone, password_hash, pending_pk=None):
+    """Починає реєстрацію: зберігає заявку й надсилає код.
+
+    pending_pk — заявка з поточної сесії: оновити можна лише її (і лише для того самого email).
+    """
     PendingRegistration.objects.filter(created__lt=timezone.now() - STALE_AFTER).delete()
-    pending, created = PendingRegistration.objects.get_or_create(
-        email=email, defaults={"first_name": first_name, "last_name": last_name, "patronymic": patronymic,
-                               "phone": phone, "password_hash": password_hash})
-    if not created:
-        pending.first_name, pending.last_name, pending.patronymic = first_name, last_name, patronymic
-        pending.phone, pending.password_hash = phone, password_hash
-        pending.save(update_fields=["first_name", "last_name", "patronymic", "phone", "password_hash"])
+    data = {"first_name": first_name, "last_name": last_name, "patronymic": patronymic,
+            "phone": phone, "password_hash": password_hash}
+    pending = PendingRegistration.objects.filter(pk=pending_pk, email=email).first() if pending_pk else None
+    created = pending is None
+    if created:
+        pending = PendingRegistration.objects.create(email=email, **data)
+    else:
+        for field, value in data.items():
+            setattr(pending, field, value)
+        pending.save(update_fields=list(data))
     try:
         issue_code(pending)
     except VerificationError as e:
@@ -90,12 +102,13 @@ def confirm(pending, code):
     now = timezone.now()
     if not pending.code_hash or now - pending.sent_at > CODE_TTL:
         raise VerificationError("Термін дії коду минув. Надішліть новий код.")
-    if pending.attempts >= MAX_ATTEMPTS:
+    # спробу «займаємо» атомарно: паралельні запити не обійдуть ліміт
+    row = PendingRegistration.objects.filter(pk=pending.pk)
+    if not row.filter(attempts__lt=MAX_ATTEMPTS).update(attempts=F("attempts") + 1):
         raise VerificationError("Забагато невдалих спроб. Надішліть новий код.")
     if len(code) != 6 or not constant_time_compare(_hash(pending.pk, code), pending.code_hash):
-        pending.attempts += 1
-        pending.save(update_fields=["attempts"])
-        left = MAX_ATTEMPTS - pending.attempts
+        pending.refresh_from_db(fields=["attempts"])
+        left = max(MAX_ATTEMPTS - pending.attempts, 0)
         raise VerificationError("Невірний код." + (f" Залишилось спроб: {left}." if left else " Надішліть новий код."))
     try:
         with transaction.atomic():
@@ -106,6 +119,7 @@ def confirm(pending, code):
             user = User(username=pending.email, email=pending.email, first_name=pending.first_name,
                         last_name=pending.last_name, password=pending.password_hash)
             user.save()
+            PendingRegistration.objects.filter(email=pending.email).exclude(pk=pending.pk).delete()
             if pending.phone or pending.patronymic:
                 profile = get_profile(user)
                 profile.phone, profile.patronymic = pending.phone, pending.patronymic

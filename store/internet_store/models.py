@@ -8,7 +8,7 @@ from django.core.validators import RegexValidator
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
-from django.db import models
+from django.db import models, transaction
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from django.urls import reverse
@@ -20,10 +20,10 @@ WEBP_QUALITY = 82
 
 
 def product_image_storage():
-    """Фото товарів лежать у static/images/ і віддаються за адресою /static/images/..."""
+    """Фото товарів і відгуків лежать у media/ і віддаються за адресою /media/..."""
     return FileSystemStorage(
         location=settings.PRODUCT_IMAGES_DIR,
-        base_url=settings.STATIC_URL + "images/",
+        base_url=settings.MEDIA_URL,
     )
 
 
@@ -80,7 +80,7 @@ class Product(models.Model):
     color = models.CharField("Колір фону картки", max_length=7, default="#e4e6ee")
     image = models.ImageField(
         "Фото", storage=product_image_storage, blank=True, validators=[validate_image_size],
-        help_text="JPG, PNG, GIF або WebP до 10 МБ. Автоматично зберігається як WebP у static/images/.",
+        help_text="JPG, PNG, GIF або WebP до 10 МБ. Автоматично зберігається як WebP у media/.",
     )
     description = models.TextField("Опис", blank=True)
     price = models.DecimalField("Ціна", max_digits=10, decimal_places=2)
@@ -150,7 +150,7 @@ class ProductImage(models.Model):
     )
     image = models.ImageField(
         "Фото", storage=product_image_storage, validators=[validate_image_size],
-        help_text="JPG, PNG, GIF або WebP до 10 МБ. Автоматично зберігається як WebP у static/images/.",
+        help_text="JPG, PNG, GIF або WebP до 10 МБ. Автоматично зберігається як WebP у media/.",
     )
     order = models.PositiveSmallIntegerField("Порядок", default=0)
     color = models.CharField(
@@ -397,9 +397,41 @@ class Order(models.Model):
     def tracking_url(self):
         return f"https://novaposhta.ua/tracking/?cargo_number={self.ttn}" if self.ttn else ""
 
+    def _status_in_db(self, lock=False):
+        if not self.pk:
+            return None
+        qs = Order.objects.select_for_update() if lock else Order.objects
+        return qs.filter(pk=self.pk).values_list("status", flat=True).first()
+
+    def _check_stock_for_reopen(self):
+        """Повернення зі «Скасованого» знову списує товар; кидає ValidationError, якщо його вже не вистачає."""
+        need = {}
+        for item in self.items.exclude(variant__isnull=True):
+            need[item.variant_id] = need.get(item.variant_id, 0) + item.quantity
+        for variant in ProductVariant.objects.select_for_update().filter(pk__in=need).select_related("product"):
+            if variant.stock < need[variant.pk]:
+                raise ValidationError(
+                    f"Не можна відновити замовлення №{self.pk}: «{variant.product.name} ({variant.label})» — "
+                    f"на складі {variant.stock} шт., потрібно {need[variant.pk]}.")
+        return need
+
+    def clean(self):
+        super().clean()
+        if self._status_in_db() == self.Status.CANCELED and self.status != self.Status.CANCELED:
+            with transaction.atomic():
+                self._check_stock_for_reopen()
+
+    @transaction.atomic
     def save(self, *args, **kwargs):
-        prev = Order.objects.filter(pk=self.pk).values_list("status", flat=True).first() if self.pk else None
+        fields = kwargs.get("update_fields")
+        if fields is not None and "status" not in fields:  # статус не записується — склад не чіпаємо
+            return super().save(*args, **kwargs)
+        prev = self._status_in_db(lock=True)
+        reopened = prev == self.Status.CANCELED and self.status != self.Status.CANCELED
+        need = self._check_stock_for_reopen() if reopened else {}
         super().save(*args, **kwargs)
+        for variant_id, quantity in need.items():
+            ProductVariant.objects.filter(pk=variant_id).update(stock=models.F("stock") - quantity)
         if prev and prev != self.Status.CANCELED and self.status == self.Status.CANCELED:
             # скасування замовлення повертає товар на склад
             restocked = []
@@ -506,7 +538,7 @@ def create_profile(sender, instance, created, **kwargs):
 class PendingRegistration(models.Model):
     """Незавершена реєстрація: чекає, поки покупець введе 6-значний код з листа. Акаунт ще не створено."""
 
-    email = models.EmailField("Email", unique=True)
+    email = models.EmailField("Email", db_index=True)
     first_name = models.CharField("Ім'я", max_length=150)
     last_name = models.CharField("Прізвище", max_length=150, blank=True)
     patronymic = models.CharField("По батькові", max_length=150, blank=True)

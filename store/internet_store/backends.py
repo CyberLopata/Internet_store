@@ -2,6 +2,8 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.backends import ModelBackend
 from django.db.models import Q
 
+from . import login_limits
+
 
 class EmailOrUsernameBackend(ModelBackend):
     """Вхід за email (покупці) або за логіном (адміністратори). Регістр email не важливий."""
@@ -13,6 +15,8 @@ class EmailOrUsernameBackend(ModelBackend):
         if not username or password is None:
             return None
         username = username.strip()
+        if login_limits.blocked(request, username):
+            return None
 
         user = User._default_manager.filter(username=username).first()
         if user is None:
@@ -23,7 +27,8 @@ class EmailOrUsernameBackend(ModelBackend):
 
         if user is None:
             User().set_password(password)  # вирівнюємо час відповіді, щоб не видавати, чи існує такий акаунт
-            return None
-        if user.check_password(password) and self.user_can_authenticate(user):
+        elif user.check_password(password) and self.user_can_authenticate(user):
+            login_limits.succeeded(request, username)
             return user
+        login_limits.failed(request, username)
         return None

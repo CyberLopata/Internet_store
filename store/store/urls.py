@@ -17,8 +17,11 @@ Including another URLconf
 from django.urls import include, path
 from django.contrib import admin
 
+from internet_store.media_views import media_file
+
 urlpatterns = [
     path('admin/', admin.site.urls),
+    path('media/<path:path>', media_file, name='media'),
     path('api/', include('internet_store.api.urls')),
     path('', include('internet_store.urls')),
 ]

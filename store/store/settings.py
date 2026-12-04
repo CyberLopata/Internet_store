@@ -48,7 +48,8 @@ CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get('DJANGO_CSRF_TRUSTED_O
 HTTPS = (not DEBUG) and _env_bool('DJANGO_HTTPS', True)
 # Якщо перед сайтом стоїть проксі з TLS (nginx, Caddy, хостинг) — DJANGO_BEHIND_PROXY=1.
 # Вмикайте лише коли проксі справді перезаписує X-Forwarded-Proto, інакше цей заголовок можна підробити.
-if _env_bool('DJANGO_BEHIND_PROXY', False):
+BEHIND_PROXY = _env_bool('DJANGO_BEHIND_PROXY', False)
+if BEHIND_PROXY:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SECURE_SSL_REDIRECT = HTTPS
 SESSION_COOKIE_SECURE = HTTPS
@@ -180,9 +181,11 @@ STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
-# Фото товарів завантажуються в static/images/ (див. Product.image).
-PRODUCT_IMAGES_DIR = BASE_DIR / "static" / "images"
-# Нові фото з'являються під час роботи сайту, тому WhiteNoise має бачити їх без перезапуску.
+# Завантажені фото (товари й відгуки) лежать у media/ — окремо від статики коду й поза git.
+MEDIA_URL = "/media/"
+MEDIA_ROOT = BASE_DIR / "media"
+PRODUCT_IMAGES_DIR = MEDIA_ROOT
+# Статика віддається без collectstatic, прямо з вихідних тек.
 WHITENOISE_USE_FINDERS = True
 WHITENOISE_AUTOREFRESH = True
 
@@ -230,12 +233,14 @@ SITE_URL = os.environ.get('SITE_URL', '')  # напр. https://shop.example — 
 STOCK_NOTIFY_ASYNC = _env_bool('STOCK_NOTIFY_ASYNC', True)
 UNPAID_ORDER_TIMEOUT_MINUTES = int(os.environ.get('UNPAID_ORDER_TIMEOUT_MINUTES', '30'))
 
+API_TOKEN_TTL_DAYS = int(os.environ.get('API_TOKEN_TTL_DAYS', '30'))
+
 # ---- REST API (Django REST Framework), адреси /api/ ----
 REST_FRAMEWORK = {
     # Сесійна автентифікація для браузера (cookie) і токени для мобільних застосунків/скриптів.
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework.authentication.SessionAuthentication',
-        'rest_framework.authentication.TokenAuthentication',
+        'internet_store.api.authentication.ExpiringTokenAuthentication',
     ],
     # Каталог і кошик відкриті для гостей; закриті адреси (замовлення) самі вимагають вхід.
     'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.AllowAny'],

@@ -3,6 +3,7 @@ from decimal import Decimal
 from .models import Product, ProductImage, ProductVariant
 
 SESSION_KEY = "cart"
+CHANGED_KEY = "cart_changed"  # кошик змінився сам (залишок/наявність), покупець ще не бачив
 MAX_QTY = 99
 
 
@@ -56,7 +57,12 @@ class Cart:
         self.data.pop(str(key), None)
         self._save()
 
+    def pop_changed(self):
+        """True, якщо з часу останньої перевірки items() сам зменшив кількість або прибрав позицію."""
+        return self.session.pop(CHANGED_KEY, False)
+
     def clear(self):
+        self.session.pop(CHANGED_KEY, None)
         self.session.pop(SESSION_KEY, None)
         self.session.modified = True
 
@@ -91,10 +97,12 @@ class Cart:
             if (product is None or (vid and (variant is None or variant.product_id != pid or variant.stock <= 0))
                     or (not vid and pid in with_variants)):
                 del self.data[key]
+                self.session[CHANGED_KEY] = True
                 continue
             if variant and qty > variant.stock:
                 qty = self.data[key] = variant.stock
                 limited = True
+                self.session[CHANGED_KEY] = True
             unit = variant.effective_price if variant else product.price
             # фото відповідно до вибраного кольору; якщо для кольору фото нема — загальне фото товару
             image_url = None

@@ -2,6 +2,7 @@
 from decimal import Decimal
 
 from django.db.models import Avg, Count, F, Prefetch, Q
+from django.urls import reverse as django_reverse
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.authtoken.views import ObtainAuthToken
@@ -12,10 +13,12 @@ from rest_framework.reverse import reverse
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from .. import payments, promos
 from ..cart import Cart
 from ..models import Category, Order, Product, ReviewPhoto
 from ..search import search_products
 from ..services import OutOfStock, place_order, remember_delivery
+from .authentication import expired
 from .serializers import (CartAddSerializer, CartItemSerializer, CartUpdateSerializer, CategorySerializer,
                           CheckoutSerializer, OrderSerializer, ProductDetailSerializer,
                           ProductListSerializer, ReviewSerializer)
@@ -167,23 +170,50 @@ class Checkout(APIView):
     def post(self, request):
         cart = Cart(request)
         items = list(cart.items())
+        changed = cart.pop_changed()
         if not items:
             return Response({"detail": "Кошик порожній."}, status=status.HTTP_400_BAD_REQUEST)
-        if any(i["limited"] for i in items):
-            # Cart.items() уже зменшив кількість до залишку; не оформлюємо мовчки меншу кількість
-            return Response({"detail": "Залишок змінився, кількість у кошику зменшено. Перегляньте кошик."},
+        if changed:
+            # Cart.items() уже змінив кошик; не оформлюємо мовчки інше замовлення
+            return Response({"detail": "Наявність змінилася, кошик оновлено. Перегляньте його."},
                             status=status.HTTP_409_CONFLICT)
         ser = CheckoutSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
+        data = dict(ser.validated_data)
+        code = data.pop("promo_code", "")
+        online = data.get("payment_method") == Order.PaymentMethod.ONLINE
+        if online and not payments.enabled():
+            return Response({"payment_method": ["Онлайн-оплата зараз недоступна."]}, status=status.HTTP_400_BAD_REQUEST)
+        code = code or request.session.get(promos.SESSION_KEY, "")
+        promo = promos.find(code) if code else None
+        if code and promo is None:
+            promos.remove_code(request)
+            return Response({"promo_code": ["Такого промокоду не існує."]}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            order = place_order(Order(**ser.validated_data), items, request.user)
+            order = place_order(Order(**data), items, request.user, promo=promo)
         except OutOfStock as e:
             return Response({"detail": str(e)}, status=status.HTTP_409_CONFLICT)
+        except promos.PromoError as e:
+            promos.remove_code(request)
+            return Response({"promo_code": [str(e)]}, status=status.HTTP_400_BAD_REQUEST)
         if request.user.is_authenticated:
             remember_delivery(request.user, order)
         cart.clear()
+        promos.remove_code(request)
         request.session["last_order"] = order.pk
-        return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
+        body = OrderSerializer(order).data
+        if online:
+            # клієнт відправляє ці поля POST-формою на url
+            order.payment_status = Order.PaymentStatus.PENDING
+            order.save(update_fields=["payment_status"])
+            body["payment_status"] = order.payment_status
+            fields = payments.build_form(
+                order,
+                return_url=request.build_absolute_uri(django_reverse("order_return", args=[order.pk])),
+                service_url=request.build_absolute_uri(django_reverse("liqpay_callback")),
+            )
+            body["payment"] = {"url": payments.PAY_URL, "fields": dict(fields)}
+        return Response(body, status=status.HTTP_201_CREATED)
 
 
 class OrderViewSet(viewsets.ReadOnlyModelViewSet):
@@ -205,7 +235,11 @@ class TokenView(ObtainAuthToken):
     def post(self, request, *args, **kwargs):
         ser = self.serializer_class(data=request.data, context={"request": request})
         ser.is_valid(raise_exception=True)
-        token, _ = Token.objects.get_or_create(user=ser.validated_data["user"])
+        user = ser.validated_data["user"]
+        token, _ = Token.objects.get_or_create(user=user)
+        if expired(token):
+            token.delete()
+            token = Token.objects.create(user=user)
         return Response({"token": token.key})
 
 

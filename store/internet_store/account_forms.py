@@ -9,6 +9,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 
+from . import login_limits
 from .models import get_profile
 
 User = get_user_model()
@@ -113,7 +114,14 @@ class LoginForm(AuthenticationForm):
     error_messages = {
         "invalid_login": "Невірний email або пароль.",
         "inactive": "Цей акаунт вимкнено.",
+        "blocked": "Забагато невдалих спроб. Спробуйте ще раз через 15 хвилин.",
     }
+
+    def clean(self):
+        username = self.cleaned_data.get("username")
+        if username and login_limits.blocked(self.request, username):
+            raise ValidationError(self.error_messages["blocked"], code="blocked")
+        return super().clean()
 
 
 class ProfileForm(forms.Form):

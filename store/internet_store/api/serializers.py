@@ -6,7 +6,7 @@ from ..models import Category, Order, OrderItem, Product, Review, ReviewPhoto
 
 
 def absolute(request, url):
-    """/static/images/a.webp -> https://site/static/images/a.webp"""
+    """/media/a.webp -> https://site/media/a.webp"""
     if not url:
         return None
     return request.build_absolute_uri(url) if request else url
@@ -203,12 +203,14 @@ class OrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = Order
         fields = ["id", "status", "status_display", "name", "phone", "email", "city", "address",
-                  "comment", "total", "created", "items"]
+                  "comment", "total", "discount", "promo_code", "payment_method", "payment_status",
+                  "created", "items"]
 
 
 class CheckoutSerializer(serializers.ModelSerializer):
-    """Дані доставки для оформлення замовлення з кошика."""
+    """Дані доставки, спосіб оплати й промокод для оформлення замовлення з кошика."""
+    promo_code = serializers.CharField(required=False, allow_blank=True, max_length=40, write_only=True)
 
     class Meta:
         model = Order
-        fields = ["name", "phone", "email", "city", "address", "comment"]
+        fields = ["name", "phone", "email", "city", "address", "comment", "payment_method", "promo_code"]

@@ -335,9 +335,14 @@ def _checkout_initial(user):
 def checkout(request):
     cart = Cart(request)
     items = list(cart.items())
+    changed = cart.pop_changed()
+    if changed:
+        messages.warning(request, "Наявність змінилася, тому ми оновили ваш кошик. Перевірте товари й суму.")
     if not items:
         messages.info(request, "Кошик порожній")
         return redirect("catalog")
+    if changed and request.method == "POST":
+        return redirect("cart")  # не оформлюємо мовчки інше замовлення, ніж бачив покупець
     initial = _checkout_initial(request.user) if request.user.is_authenticated else None
     form = CheckoutForm(request.POST or None, initial=initial, online_enabled=payments.enabled())
     totals = _totals(request, items)

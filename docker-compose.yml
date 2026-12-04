@@ -1,30 +1,53 @@
+x-app: &app
+  build: .
+  working_dir: /app/store
+  # На Linux UID/GID мають збігатися з власником теки проєкту (див. README), інакше фото не збережуться.
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  volumes:
+    - .:/app
+  env_file:
+    - .env
+
 services:
+  # Одноразово застосовує міграції перед запуском решти сервісів.
+  migrate:
+    <<: *app
+    command: python manage.py migrate --noinput
+    depends_on:
+      db:
+        condition: service_healthy
+
   web:
-    build: .
-    working_dir: /app/store
+    <<: *app
     command: gunicorn store.wsgi:application --bind 0.0.0.0:8000
-    volumes:
-      - .:/app
     ports:
       - "8000:8000"
-    env_file:
-      - .env
     depends_on:
-      - db
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   # Telegram-бот: приймає відповіді продавця покупцям (Reply на сповіщення про чат).
   # Без TELEGRAM_BOT_TOKEN завершується одразу і не перезапускається.
   bot:
-    build: .
-    working_dir: /app/store
+    <<: *app
     command: python manage.py run_telegram_bot
-    volumes:
-      - .:/app
-    env_file:
-      - .env
     depends_on:
-      - db
+      migrate:
+        condition: service_completed_successfully
     restart: on-failure
+
+  # Кожні 5 хвилин скасовує прострочені неоплачені онлайн-замовлення.
+  cron:
+    <<: *app
+    command: sh -c "while true; do python manage.py cancel_unpaid_orders; sleep 300; done"
+    environment:
+      # команда коротка: листи «знову в наявності» треба надіслати до її завершення, не у фоні
+      - STOCK_NOTIFY_ASYNC=0
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   db:
     image: postgres:15
@@ -36,5 +59,12 @@ services:
       - POSTGRES_PASSWORD=${DB_PASSWORD:?Задайте DB_PASSWORD у файлі .env}
     ports:
       - "127.0.0.1:5432:5432"  # база доступна лише з цього комп'ютера, не з мережі
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U django_user -d django_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
 volumes:
   postgres_data:

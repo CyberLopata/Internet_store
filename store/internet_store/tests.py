@@ -109,7 +109,7 @@ class ProductImageTests(TestCase):
         finally:
             product.delete()
 
-    def test_upload_is_converted_to_webp_in_static_images(self):
+    def test_upload_is_converted_to_webp_in_media(self):
         from io import BytesIO
         from pathlib import Path
 
@@ -133,7 +133,7 @@ class ProductImageTests(TestCase):
             with Image.open(path) as im:
                 self.assertEqual(im.format, "WEBP")
                 self.assertLessEqual(max(im.size), 1200)
-            self.assertTrue(p.image.url.startswith("/static/images/"))
+            self.assertTrue(p.image.url.startswith("/media/"))
             self.assertContains(self.client.get(p.get_absolute_url()), p.image.url)
             self.assertEqual(self.client.get(p.image.url).status_code, 200)
         finally:
@@ -462,7 +462,10 @@ class VariantTests(TestCase):
         self.add(self.v40, 3)
         ProductVariant.objects.filter(pk=self.v40.pk).update(stock=1)  # хтось інший купив
         r = self.client.post(reverse("checkout"), {"name": "І", "phone": "1", "city": "К", "address": "А"})
-        # items() у кошику сам обрізає до залишку, тому замовлення на 1 шт. проходить, а не на 3
+        # кошик обрізано до залишку: замовлення не оформлюється мовчки, покупець спершу бачить кошик
+        self.assertRedirects(r, reverse("cart"))
+        self.assertFalse(Order.objects.exists())
+        self.client.post(reverse("checkout"), {"name": "І", "phone": "1", "city": "К", "address": "А"})
         order = Order.objects.get()
         self.assertEqual(order.items.get().quantity, 1)
         self.v40.refresh_from_db()
@@ -1811,7 +1814,8 @@ class EmailVerificationTests(TestCase):
         from .models import PendingRegistration
         self.start()
         self.assertRedirects(self.client.post(reverse("register_cancel")), reverse("register"))
-        self.assertFalse(PendingRegistration.objects.exists())
+        # запис лишається (щоб не обнулявся ліміт листів), але сесія про нього забуває
+        self.assertRedirects(self.client.get(reverse("register_verify")), reverse("register"))
 
     def test_existing_email_rejected_before_sending(self):
         from django.contrib.auth import get_user_model

@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db import transaction
 from django.utils import timezone
 
 from internet_store.models import Order
@@ -20,8 +21,13 @@ class Command(BaseCommand):
             payment_status__in=[Order.PaymentStatus.UNPAID, Order.PaymentStatus.PENDING, Order.PaymentStatus.FAILED],
         )
         n = 0
-        for order in qs:
-            order.status = Order.Status.CANCELED
-            order.save()  # Order.save() повертає залишки при скасуванні
-            n += 1
+        for pk in list(qs.values_list("pk", flat=True)):
+            with transaction.atomic():
+                # блокуємо й перевіряємо ще раз: оплата могла прийти після вибірки
+                order = qs.select_for_update().filter(pk=pk).first()
+                if order is None:
+                    continue
+                order.status = Order.Status.CANCELED
+                order.save()  # Order.save() повертає залишки при скасуванні
+                n += 1
         self.stdout.write(f"Скасовано неоплачених замовлень: {n}")

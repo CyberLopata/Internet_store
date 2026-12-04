@@ -41,7 +41,8 @@ def register(request):
         d = form.cleaned_data
         try:
             pending, note = email_verification.start(d["email"], d["first_name"], d["last_name"], d["patronymic"], d["phone"],
-                                                     form.password_hash())
+                                                     form.password_hash(),
+                                                     pending_pk=request.session.get(PENDING_KEY))
         except email_verification.VerificationError as e:
             form.add_error("email", str(e))
         else:
@@ -97,10 +98,10 @@ def register_verify(request):
 
 @require_POST
 def register_cancel(request):
-    """«Змінити email»: скасовує заявку й повертає до форми реєстрації."""
-    pending = _pending(request)
-    if pending:
-        pending.delete()
+    """«Змінити email»: забуває заявку в цій сесії й повертає до форми реєстрації.
+
+    Сам запис лишається до кінця доби, щоб ліміт листів на адресу не обнулявся.
+    """
     request.session.pop(PENDING_KEY, None)
     return redirect("register")
 
