@@ -5,6 +5,5 @@
 **/__pycache__
 **/*.pyc
 .venv
-store/db.sqlite3
 store/media
 store/staticfiles

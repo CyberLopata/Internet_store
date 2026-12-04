@@ -1,7 +1,6 @@
 """Пошук товарів: усі слова запиту мають зустрітися в назві, описі, категорії, розмірі або кольорі.
 
 Слова від 5 літер шукаються за основою без останніх двох літер, тож «чорні кросівки» знайде «Кросівки … Чорний»."""
-from django.db import connection
 from django.db.models import Exists, OuterRef, Q
 
 from .models import ProductVariant
@@ -32,18 +31,6 @@ def search_products(qs, query):
     if not ws:
         return qs
     stems = [stem(w) for w in ws]
-    if connection.vendor == "sqlite":
-        # LIKE в SQLite ігнорує регістр лише для ASCII, тож для кирилиці порівнюємо в Python (це режим розробки).
-        variant_text = {}
-        for pid, size, color in ProductVariant.objects.filter(is_active=True, product__in=qs).values_list(
-                "product_id", "size", "color_name"):
-            variant_text.setdefault(pid, []).append(f"{size} {color}")
-        ids = []
-        for p in qs.select_related("category"):
-            text = " ".join((p.name, p.description or "", p.category.name, *variant_text.get(p.pk, []))).casefold()
-            if all(w in text for w in stems):
-                ids.append(p.pk)
-        return qs.filter(pk__in=ids)
     for w in stems:
         variants = ProductVariant.objects.filter(product=OuterRef("pk"), is_active=True).filter(
             Q(size__icontains=w) | Q(color_name__icontains=w))

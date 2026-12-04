@@ -61,7 +61,7 @@ def parse(params):
 
 
 def _spellings(qs, column, wanted):
-    """Усі написання значення в базі (різний регістр): SQLite не вміє порівнювати кирилицю без регістру."""
+    """Усі написання значення в базі (різний регістр): фільтр __in чутливий до регістру."""
     folded = {w.casefold() for w in wanted}
     values = ProductVariant.objects.filter(product__in=qs, is_active=True).values_list(column, flat=True).distinct()
     return [v for v in values if v and v.casefold() in folded]

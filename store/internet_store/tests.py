@@ -906,17 +906,6 @@ class LiveSearchTests(TestCase):
     def test_very_long_query_is_safe(self):
         self.assertEqual(self.client.get(reverse("search_suggest"), {"q": "я" * 5000}).status_code, 200)
 
-    def test_orm_branch_used_for_postgres(self):
-        """Гілка для PostgreSQL (icontains). Перевіряємо на ASCII-запитах, бо SQLite для кирилиці регістр не ігнорує."""
-        from unittest import mock
-
-        from .search import search_products
-        with mock.patch("internet_store.search.connection") as conn:
-            conn.vendor = "postgresql"
-            qs = search_products(Product.objects.filter(is_active=True), "nike air")
-            self.assertEqual([p.name for p in qs], ["Nike Кросівки Air"])
-            self.assertEqual(search_products(Product.objects.all(), "nike zzz").count(), 0)
-
 
 class NovaPoshtaTests(TestCase):
     CITIES = [{"Addresses": [
@@ -1603,7 +1592,7 @@ class SecuritySettingsTests(TestCase):
         import sys
         from pathlib import Path
         base = {k: v for k, v in os.environ.items() if not k.startswith(("DJANGO_", "DB_"))}
-        base.update({"DB_ENGINE": "sqlite", **env})
+        base.update(env)
         code = ("import django,os;os.environ['DJANGO_SETTINGS_MODULE']='store.settings';"
                 "from django.conf import settings as s;"
                 "print(s.DEBUG,s.SESSION_COOKIE_SECURE,s.SECURE_SSL_REDIRECT,s.SECURE_HSTS_SECONDS)")
@@ -1616,7 +1605,7 @@ class SecuritySettingsTests(TestCase):
         self.assertIn("DJANGO_SECRET_KEY", r.stderr)
 
     def test_production_defaults_are_secure(self):
-        r = self.run_settings(DJANGO_SECRET_KEY="x" * 60)
+        r = self.run_settings(DJANGO_SECRET_KEY="x" * 60, DB_PASSWORD="x")
         self.assertEqual(r.stdout.split(), ["False", "True", "True", "3600"])
 
     def test_debug_mode_works_without_secrets(self):
@@ -1624,7 +1613,7 @@ class SecuritySettingsTests(TestCase):
         self.assertEqual(r.stdout.split(), ["True", "False", "False", "0"])
 
     def test_postgres_requires_password_in_production(self):
-        r = self.run_settings(DJANGO_SECRET_KEY="x" * 60, DB_ENGINE="postgres")
+        r = self.run_settings(DJANGO_SECRET_KEY="x" * 60)
         self.assertIn("DB_PASSWORD", r.stderr)
 
 
